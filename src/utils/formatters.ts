@@ -1,0 +1,145 @@
+import type { FileCategory, FileItem } from '../types/storebet';
+
+export function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const value = bytes / Math.pow(k, i);
+  const decimals = i === 0 ? 0 : value >= 100 ? 0 : 1;
+  return `${value.toFixed(decimals)} ${sizes[i]}`;
+}
+
+export function formatShortDate(isoString: string): string {
+  const date = new Date(isoString);
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function formatRelativeTime(isoString: string): string {
+  const date = new Date(isoString);
+  const diffMs = Date.now() - date.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  if (diffMins < 1) return 'Just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return formatShortDate(isoString);
+}
+
+export function getCategoryLabel(category: FileCategory): string {
+  switch (category) {
+    case 'document':
+      return 'Document';
+    case 'image':
+      return 'Image';
+    case 'video':
+      return 'Video';
+    case 'audio':
+      return 'Audio';
+    case 'archive':
+      return 'Archive';
+    case 'code':
+      return 'Code';
+  }
+}
+
+export interface CategoryUsage {
+  category: string;
+  bytes: number;
+  colorClass: string;
+  count: number;
+}
+
+export function calculateStorageBreakdown(files: FileItem[]): {
+  totalBytes: number;
+  categories: CategoryUsage[];
+} {
+  const activeFiles = files.filter((f) => !f.isTrashed);
+  const totals: Record<string, { bytes: number; count: number }> = {
+    Documents: { bytes: 0, count: 0 },
+    Photos: { bytes: 0, count: 0 },
+    Media: { bytes: 0, count: 0 },
+    Archives: { bytes: 0, count: 0 },
+  };
+
+  for (const file of activeFiles) {
+    if (file.category === 'document' || file.category === 'code') {
+      totals.Documents.bytes += file.sizeBytes;
+      totals.Documents.count += 1;
+    } else if (file.category === 'image') {
+      totals.Photos.bytes += file.sizeBytes;
+      totals.Photos.count += 1;
+    } else if (file.category === 'video' || file.category === 'audio') {
+      totals.Media.bytes += file.sizeBytes;
+      totals.Media.count += 1;
+    } else {
+      totals.Archives.bytes += file.sizeBytes;
+      totals.Archives.count += 1;
+    }
+  }
+
+  const totalBytes = activeFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+
+  return {
+    totalBytes,
+    categories: [
+      {
+        category: 'Documents',
+        bytes: totals.Documents.bytes,
+        count: totals.Documents.count,
+        colorClass: 'bg-blue-600 dark:bg-blue-500',
+      },
+      {
+        category: 'Photos',
+        bytes: totals.Photos.bytes,
+        count: totals.Photos.count,
+        colorClass: 'bg-sky-500 dark:bg-sky-400',
+      },
+      {
+        category: 'Media',
+        bytes: totals.Media.bytes,
+        count: totals.Media.count,
+        colorClass: 'bg-indigo-500 dark:bg-indigo-400',
+      },
+      {
+        category: 'Archives',
+        bytes: totals.Archives.bytes,
+        count: totals.Archives.count,
+        colorClass: 'bg-slate-400 dark:bg-slate-500',
+      },
+    ],
+  };
+}
+
+export function inferCategoryFromMime(mimeType: string, filename: string): FileCategory {
+  const lower = filename.toLowerCase();
+  if (mimeType.startsWith('image/')) return 'image';
+  if (mimeType.startsWith('video/')) return 'video';
+  if (mimeType.startsWith('audio/')) return 'audio';
+  if (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.tar') ||
+    lower.endsWith('.gz') ||
+    lower.endsWith('.7z')
+  ) {
+    return 'archive';
+  }
+  if (
+    lower.endsWith('.ts') ||
+    lower.endsWith('.tsx') ||
+    lower.endsWith('.js') ||
+    lower.endsWith('.json') ||
+    lower.endsWith('.py') ||
+    lower.endsWith('.sql') ||
+    lower.endsWith('.md')
+  ) {
+    return 'code';
+  }
+  return 'document';
+}

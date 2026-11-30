@@ -1,0 +1,6 @@
+{
+  "name": "StoreBet",
+  "description": "Secure personal cloud storage platform for files, structured notes, and private photo galleries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
