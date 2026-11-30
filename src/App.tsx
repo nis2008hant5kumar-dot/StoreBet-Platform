@@ -1,4 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
+import { auth } from './lib/firebase';
 import {
   SAMPLE_ACTIVITY_LOGS,
   SAMPLE_FILES,
@@ -19,6 +22,14 @@ import type {
 } from './types/storebet';
 import { useTheme } from './hooks/useTheme';
 import { inferCategoryFromMime } from './utils/formatters';
+import {
+  type AuthRoute,
+  isAuthRoute,
+  pathToNavView,
+  sanitizeReturnTo,
+  VIEW_TO_PATH,
+} from './utils/routing';
+import { AuthScreen, type VerificationState } from './components/auth/AuthScreen';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MobileNav } from './components/layout/MobileNav';
@@ -46,17 +57,173 @@ interface ConfirmActionState {
   onConfirm: () => void;
 }
 
+function buildScopedFolders(uid: string): FolderItem[] {
+  return SAMPLE_FOLDERS.map((folder) => ({ ...folder, ownerId: uid }));
+}
+
+function buildScopedFiles(uid: string): FileItem[] {
+  return SAMPLE_FILES.map((file) => ({
+    ...file,
+    ownerId: uid,
+    storagePath: `users/${uid}/files/${file.id}`,
+  }));
+}
+
+function buildScopedNotes(uid: string): NoteItem[] {
+  return SAMPLE_NOTES.map((note) => ({ ...note, ownerId: uid }));
+}
+
+function buildScopedShares(uid: string): ShareRecord[] {
+  return SAMPLE_SHARES.map((share) => ({ ...share, ownerId: uid }));
+}
+
+function resolveProviderLabel(fbUser: User | null): string {
+  if (!fbUser || !fbUser.providerData.length) return 'Email & Password';
+  const ids = fbUser.providerData.map((p) => p.providerId);
+  if (ids.includes('google.com')) return 'Google';
+  if (ids.includes('password')) return 'Email & Password';
+  return ids[0] || 'Firebase Auth';
+}
+
 export default function App() {
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme();
 
-  const [user, setUser] = useState<UserProfile>(SAMPLE_USER);
-  const [folders, setFolders] = useState<FolderItem[]>(SAMPLE_FOLDERS);
-  const [files, setFiles] = useState<FileItem[]>(SAMPLE_FILES);
-  const [notes, setNotes] = useState<NoteItem[]>(SAMPLE_NOTES);
-  const [shares, setShares] = useState<ShareRecord[]>(SAMPLE_SHARES);
+  const [locationPath, setLocationPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
+  );
+  const [locationSearch, setLocationSearch] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.search || '' : ''
+  );
+
+  const navigateTo = useCallback((rawTarget: string, replace = false) => {
+    if (typeof window === 'undefined') return;
+    const parsed = new URL(rawTarget, window.location.origin);
+    const nextPath = parsed.pathname || '/';
+    const nextSearch = parsed.search || '';
+    const fullUrl = `${nextPath}${nextSearch}${parsed.hash || ''}`;
+
+    if (
+      window.location.pathname === nextPath &&
+      window.location.search === nextSearch
+    ) {
+      setLocationPath(nextPath);
+      setLocationSearch(nextSearch);
+      return;
+    }
+
+    if (replace) {
+      window.history.replaceState(null, '', fullUrl);
+    } else {
+      window.history.pushState(null, '', fullUrl);
+    }
+    setLocationPath(nextPath);
+    setLocationSearch(nextSearch);
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setLocationPath(window.location.pathname || '/');
+      setLocationSearch(window.location.search || '');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authFlowBusy, setAuthFlowBusy] = useState(false);
+  const [verificationState, setVerificationState] = useState<VerificationState>({
+    email: '',
+    sent: false,
+    error: null,
+    reason: 'direct',
+  });
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Enforce email verification for stale unverified sessions outside active signup/login checks
+  useEffect(() => {
+    if (authLoading || authFlowBusy) return;
+    if (firebaseUser && !firebaseUser.emailVerified) {
+      const unverifiedEmail = firebaseUser.email || '';
+      setVerificationState((prev) => ({
+        email: unverifiedEmail || prev.email,
+        sent: prev.email === unverifiedEmail ? prev.sent : false,
+        error: prev.error,
+        reason: prev.reason === 'registered' ? 'registered' : 'unverified-login',
+      }));
+      void signOut(auth);
+      navigateTo('/verify-email', true);
+    }
+  }, [authLoading, authFlowBusy, firebaseUser, navigateTo]);
+
+  const isAuthenticated =
+    !authLoading &&
+    !authFlowBusy &&
+    Boolean(firebaseUser) &&
+    Boolean(firebaseUser?.emailVerified);
+
+  // Mandatory route protection: redirect signed-out/unverified users to /login?returnTo=...,
+  // and redirect authenticated users away from / or auth routes to returnTo or /dashboard.
+  useEffect(() => {
+    if (authLoading || authFlowBusy) return;
+
+    if (!isAuthenticated) {
+      if (!isAuthRoute(locationPath)) {
+        const candidate = sanitizeReturnTo(`${locationPath}${locationSearch}`);
+        const loginUrl =
+          locationPath !== '/' && candidate !== '/dashboard'
+            ? `/login?returnTo=${encodeURIComponent(candidate)}`
+            : '/login';
+        navigateTo(loginUrl, true);
+      }
+      return;
+    }
+
+    if (locationPath === '/' || isAuthRoute(locationPath)) {
+      const params = new URLSearchParams(locationSearch);
+      const destination = sanitizeReturnTo(params.get('returnTo'));
+      navigateTo(destination, true);
+      return;
+    }
+
+    if (pathToNavView(locationPath) === null) {
+      navigateTo('/dashboard', true);
+    }
+  }, [authLoading, authFlowBusy, isAuthenticated, locationPath, locationSearch, navigateTo]);
+
+  const activeView: NavView = pathToNavView(locationPath) ?? 'dashboard';
+
+  const user: UserProfile = useMemo(
+    () => ({
+      uid: firebaseUser?.uid ?? '',
+      displayName:
+        firebaseUser?.displayName ||
+        (firebaseUser?.email ? firebaseUser.email.split('@')[0] : 'StoreBet User'),
+      email: firebaseUser?.email ?? '',
+      emailVerified: firebaseUser?.emailVerified ?? false,
+      avatarUrl: firebaseUser?.photoURL ?? '',
+      planLabel: SAMPLE_USER.planLabel,
+      quotaBytes: SAMPLE_USER.quotaBytes,
+      createdAt: firebaseUser?.metadata.creationTime,
+      lastSignInAt: firebaseUser?.metadata.lastSignInTime,
+      providerLabel: resolveProviderLabel(firebaseUser),
+    }),
+    [firebaseUser]
+  );
+
+  const [folders, setFolders] = useState<FolderItem[]>(() => buildScopedFolders(''));
+  const [files, setFiles] = useState<FileItem[]>(() => buildScopedFiles(''));
+  const [notes, setNotes] = useState<NoteItem[]>(() => buildScopedNotes(''));
+  const [shares, setShares] = useState<ShareRecord[]>(() => buildScopedShares(''));
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(SAMPLE_ACTIVITY_LOGS);
 
-  const [activeView, setActiveView] = useState<NavView>('dashboard');
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(SAMPLE_NOTES[0]?.id ?? null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -75,7 +242,38 @@ export default function App() {
     onConfirm: () => {},
   });
 
+  const activeSessionUidRef = useRef<string | null>(null);
+
+  // Reset in-memory workspace state whenever the authenticated user UID changes or signs out
+  useEffect(() => {
+    const nextUid = isAuthenticated && firebaseUser ? firebaseUser.uid : null;
+    if (activeSessionUidRef.current === nextUid) return;
+    activeSessionUidRef.current = nextUid;
+
+    const ownerUid = nextUid ?? '';
+    setFolders(buildScopedFolders(ownerUid));
+    setFiles(buildScopedFiles(ownerUid));
+    setNotes(buildScopedNotes(ownerUid));
+    setShares(buildScopedShares(ownerUid));
+    setActivityLogs(SAMPLE_ACTIVITY_LOGS);
+    setCurrentFolderId(null);
+    setSelectedNoteId(SAMPLE_NOTES[0]?.id ?? null);
+    setSearchQuery('');
+    setMobileMenuOpen(false);
+    setPreviewFile(null);
+    setNewFolderModalOpen(false);
+    setNewFolderName('');
+  }, [isAuthenticated, firebaseUser]);
+
   const globalUploadRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectView = useCallback(
+    (view: NavView) => {
+      setMobileMenuOpen(false);
+      navigateTo(VIEW_TO_PATH[view]);
+    },
+    [navigateTo]
+  );
 
   const pushToast = (
     title: string,
@@ -214,7 +412,7 @@ export default function App() {
     };
     setNotes((prev) => [newNote, ...prev]);
     setSelectedNoteId(newNote.id);
-    setActiveView('notes');
+    handleSelectView('notes');
     logActivity('edited_note', newNote.title, 'note');
     pushToast('New note created', 'Editing in Phase 1 local preview.', 'success');
   };
@@ -403,6 +601,89 @@ export default function App() {
     });
   };
 
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      setVerificationState({ email: '', sent: false, error: null, reason: 'direct' });
+      setSearchQuery('');
+      setMobileMenuOpen(false);
+      setPreviewFile(null);
+      navigateTo('/login', true);
+    } catch {
+      pushToast('Unable to sign out', 'Please try again.', 'error');
+    }
+  };
+
+  const handleNavigateAuth = useCallback(
+    (nextRoute: AuthRoute) => {
+      const params = new URLSearchParams(locationSearch);
+      const returnTo = params.get('returnTo');
+      const query =
+        returnTo && (nextRoute === '/login' || nextRoute === '/register')
+          ? `?returnTo=${encodeURIComponent(sanitizeReturnTo(returnTo))}`
+          : '';
+      navigateTo(`${nextRoute}${query}`);
+    },
+    [locationSearch, navigateTo]
+  );
+
+  // 1. StoreBet-branded auth resolution loading screen (prevents flashing private routes)
+  if (authLoading || authFlowBusy) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+            <svg
+              className="h-5 w-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="4" y="11" width="16" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            </svg>
+          </span>
+          <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            StoreBet
+          </span>
+        </div>
+        <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+          <span>Checking your session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Full-screen dedicated authentication pages for signed-out or unverified users
+  if (!isAuthenticated) {
+    const authRoute: AuthRoute = isAuthRoute(locationPath) ? locationPath : '/login';
+    return (
+      <AuthScreen
+        route={authRoute}
+        onNavigateAuth={handleNavigateAuth}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={toggleTheme}
+        onSetAuthFlowBusy={setAuthFlowBusy}
+        verificationState={verificationState}
+        onUpdateVerificationState={setVerificationState}
+      />
+    );
+  }
+
+  // 3. Wait briefly during history redirect if authenticated user lands on / or an auth route
+  if (locationPath === '/' || isAuthRoute(locationPath) || pathToNavView(locationPath) === null) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Hidden Global Upload Input */}
@@ -421,8 +702,9 @@ export default function App() {
 
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         onTriggerUpload={() => globalUploadRef.current?.click()}
+        onLogout={handleLogout}
         totalUsedBytes={totalUsedBytes}
         quotaBytes={user.quotaBytes}
         trashCount={trashCount}
@@ -440,7 +722,8 @@ export default function App() {
           onToggleTheme={toggleTheme}
           user={user}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSelectView={setActiveView}
+          onSelectView={handleSelectView}
+          onLogout={handleLogout}
         />
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
@@ -453,11 +736,11 @@ export default function App() {
               shares={shares}
               activityLogs={activityLogs}
               searchQuery={searchQuery}
-              onNavigate={setActiveView}
+              onNavigate={handleSelectView}
               onOpenFilePreview={setPreviewFile}
               onOpenNote={(noteId) => {
                 setSelectedNoteId(noteId);
-                setActiveView('notes');
+                handleSelectView('notes');
               }}
               onToggleFileFavorite={handleToggleFileFavorite}
               onTriggerUpload={() => globalUploadRef.current?.click()}
@@ -514,12 +797,12 @@ export default function App() {
               searchQuery={searchQuery}
               onOpenFolder={(folderId) => {
                 setCurrentFolderId(folderId);
-                setActiveView('files');
+                handleSelectView('files');
               }}
               onOpenFile={setPreviewFile}
               onOpenNote={(noteId) => {
                 setSelectedNoteId(noteId);
-                setActiveView('notes');
+                handleSelectView('notes');
               }}
               onToggleFolderFavorite={handleToggleFolderFavorite}
               onToggleFileFavorite={handleToggleFileFavorite}
@@ -553,16 +836,13 @@ export default function App() {
               user={user}
               themePreference={preference}
               onChangeTheme={setPreference}
-              onUpdateDisplayName={(displayName) => {
-                setUser((prev) => ({ ...prev, displayName }));
-                pushToast('Profile name updated', displayName, 'success');
-              }}
+              onLogout={handleLogout}
             />
           )}
         </main>
       </div>
 
-      <MobileNav activeView={activeView} onSelectView={setActiveView} />
+      <MobileNav activeView={activeView} onSelectView={handleSelectView} />
       <OfflineBanner />
 
       {/* New Folder Modal (triggered from Dashboard quick action) */}
@@ -581,7 +861,7 @@ export default function App() {
             handleCreateFolder(trimmed, currentFolderId);
             setNewFolderName('');
             setNewFolderModalOpen(false);
-            setActiveView('files');
+            handleSelectView('files');
           }}
           className="space-y-4"
         >

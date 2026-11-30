@@ -11,6 +11,7 @@ import {
   Upload,
   X,
   HardDrive,
+  LogOut,
 } from 'lucide-react';
 import type { NavView } from '../../types/storebet';
 import { formatBytes } from '../../utils/formatters';
@@ -19,6 +20,7 @@ interface SidebarProps {
   activeView: NavView;
   onSelectView: (view: NavView) => void;
   onTriggerUpload: () => void;
+  onLogout: () => void;
   totalUsedBytes: number;
   quotaBytes: number;
   trashCount: number;
@@ -45,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
   onTriggerUpload,
+  onLogout,
   totalUsedBytes,
   quotaBytes,
   trashCount,
@@ -215,8 +218,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </p>
         </div>
 
+        <button
+          type="button"
+          onClick={() => {
+            onCloseMobile();
+            onLogout();
+          }}
+          className="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-300 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
+        >
+          <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Log Out</span>
+        </button>
+
         <p className="px-2 text-[11px] text-slate-400 dark:text-slate-500">
-          Phase 1 Preview · Sample Data
+          Firebase Auth Active · Workspace Preview
         </p>
       </div>
     </div>

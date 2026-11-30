@@ -10,12 +10,12 @@ import type {
 // Phase 1 preview sample data. Replaced by live Firebase Auth, Firestore, and Cloud Storage in Phases 2-3.
 
 export const SAMPLE_USER: UserProfile = {
-  uid: 'preview-user-01',
-  displayName: 'Nishant Poddar',
-  email: 'nishantpoddar.06@gmail.com',
-  emailVerified: false, // Pending Firebase Auth setup in Phase 2
-  avatarUrl: '/src/assets/images/avatar_user_profile_1796025523876.jpg',
-  planLabel: 'Personal Vault (Preview)',
+  uid: '',
+  displayName: 'StoreBet Account',
+  email: '',
+  emailVerified: false,
+  avatarUrl: '',
+  planLabel: 'Personal Vault',
   quotaBytes: 15 * 1024 * 1024 * 1024, // 15 GB
 };
 
@@ -371,7 +371,7 @@ export const SAMPLE_SHARES: ShareRecord[] = [
 export const SAMPLE_ACTIVITY_LOGS: ActivityLog[] = [
   {
     id: 'act-01',
-    actorName: 'Nishant Poddar',
+    actorName: 'Owner',
     action: 'edited_note',
     targetName: 'Zero-Knowledge Encryption Threat Model',
     targetType: 'note',
@@ -379,7 +379,7 @@ export const SAMPLE_ACTIVITY_LOGS: ActivityLog[] = [
   },
   {
     id: 'act-02',
-    actorName: 'Nishant Poddar',
+    actorName: 'Owner',
     action: 'uploaded',
     targetName: 'firestore_security_rules_draft.rules',
     targetType: 'file',
@@ -387,7 +387,7 @@ export const SAMPLE_ACTIVITY_LOGS: ActivityLog[] = [
   },
   {
     id: 'act-03',
-    actorName: 'Nishant Poddar',
+    actorName: 'Owner',
     action: 'shared',
     targetName: 'StoreBet_System_Blueprint_v1.pdf',
     targetType: 'share',
@@ -395,7 +395,7 @@ export const SAMPLE_ACTIVITY_LOGS: ActivityLog[] = [
   },
   {
     id: 'act-04',
-    actorName: 'Nishant Poddar',
+    actorName: 'Owner',
     action: 'moved_to_bin',
     targetName: 'Legacy_Prototype_Export_Oct.tar.gz',
     targetType: 'file',

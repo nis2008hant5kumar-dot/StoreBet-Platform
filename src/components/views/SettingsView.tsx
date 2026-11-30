@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Clock, Shield, Smartphone, Sun, Moon, Monitor } from 'lucide-react';
+import { CheckCircle2, Clock, LogOut, Shield, Smartphone, Sun, Moon, Monitor } from 'lucide-react';
 import type { ThemePreference, UserProfile } from '../../types/storebet';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
@@ -8,7 +8,7 @@ interface SettingsViewProps {
   user: UserProfile;
   themePreference: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
-  onUpdateDisplayName: (name: string) => void;
+  onLogout: () => void;
 }
 
 const PHASES = [
@@ -19,8 +19,8 @@ const PHASES = [
   },
   {
     phase: 'Phase 2',
-    title: 'Firebase Authentication, email verification & protected routes',
-    status: 'Pending setup',
+    title: 'Firebase Authentication (email/password sign-in, sign-up & logout)',
+    status: 'Completed',
   },
   {
     phase: 'Phase 3',
@@ -53,75 +53,124 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
   themePreference,
   onChangeTheme,
-  onUpdateDisplayName,
+  onLogout,
 }) => {
   const { isInstalled, isInstallable, isIOS } = usePWAInstall();
-  const [nameInput, setNameInput] = React.useState(user.displayName);
-
-  const handleSaveName = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = nameInput.trim();
-    if (trimmed) {
-      onUpdateDisplayName(trimmed);
-    }
-  };
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      {/* Profile Preview */}
+      {/* Authenticated Account */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          Account Profile
-        </h2>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Preview profile settings. Authentication and email verification will connect to Firebase Auth in Phase 2.
-        </p>
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+              Authenticated Account
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Signed in with Firebase Authentication. User profile storage in Firestore is intentionally disabled for now.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0"
+          >
+            <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Log Out</span>
+          </button>
+        </div>
 
-        <div className="mt-5 flex flex-col gap-6 sm:flex-row sm:items-center">
-          <img
-            src={user.avatarUrl}
-            alt={user.displayName}
-            referrerPolicy="no-referrer"
-            className="h-16 w-16 rounded-xl object-cover bg-slate-200 dark:bg-slate-800"
-          />
-          <form onSubmit={handleSaveName} className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1">
-              <label
-                htmlFor="profile-display-name"
-                className="block text-xs font-medium text-slate-600 dark:text-slate-300"
-              >
-                Display Name
-              </label>
-              <input
-                id="profile-display-name"
-                type="text"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
+        <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-start">
+          {user.avatarUrl ? (
+            <img
+              src={user.avatarUrl}
+              alt={user.displayName}
+              referrerPolicy="no-referrer"
+              className="h-14 w-14 shrink-0 rounded-xl object-cover bg-slate-200 dark:bg-slate-800"
+            />
+          ) : (
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-blue-600 font-display text-xl font-bold text-white">
+              {(user.displayName || user.email || 'S').charAt(0).toUpperCase()}
             </div>
-            <div className="flex-1">
-              <label
-                htmlFor="profile-email"
-                className="block text-xs font-medium text-slate-600 dark:text-slate-300"
-              >
-                Email Address (Preview)
-              </label>
-              <input
-                id="profile-email"
-                type="email"
-                value={user.email}
-                readOnly
-                className="mt-1.5 h-10 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400"
-              />
+          )}
+          <dl className="grid flex-1 grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Full Name
+              </dt>
+              <dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">
+                {user.displayName || 'StoreBet User'}
+              </dd>
             </div>
-            <button
-              type="submit"
-              className="min-h-10 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-            >
-              Update Name
-            </button>
-          </form>
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Email Address
+              </dt>
+              <dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">
+                <span className="break-all">{user.email || 'No email on record'}</span>
+                <span
+                  className={`mt-1 flex items-center gap-1 text-xs font-medium ${
+                    user.emailVerified
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {user.emailVerified ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{user.emailVerified ? 'Verified email' : 'Verification pending'}</span>
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Sign-In Provider
+              </dt>
+              <dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">
+                {user.providerLabel || 'Email & Password'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Account Created
+              </dt>
+              <dd className="mt-1 text-slate-700 tabular-nums dark:text-slate-300">
+                {user.createdAt
+                  ? new Date(user.createdAt).toLocaleDateString(undefined, {
+                      year: 'numeric',
+                      month: 'short',
+                      day: 'numeric',
+                    })
+                  : 'Unavailable'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Last Sign-In
+              </dt>
+              <dd className="mt-1 text-slate-700 tabular-nums dark:text-slate-300">
+                {user.lastSignInAt
+                  ? new Date(user.lastSignInAt).toLocaleString(undefined, {
+                      year: 'numeric',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : 'Current session'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Firebase UID
+              </dt>
+              <dd className="mt-1 truncate font-mono text-xs text-slate-700 dark:text-slate-300">
+                {user.uid}
+              </dd>
+            </div>
+          </dl>
         </div>
       </section>
 

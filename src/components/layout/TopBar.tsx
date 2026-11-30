@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Menu, Moon, Search, Sun, X } from 'lucide-react';
+import { LogOut, Menu, Moon, Search, Sun, X } from 'lucide-react';
 import type { NavView, UserProfile } from '../../types/storebet';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
@@ -12,6 +12,7 @@ interface TopBarProps {
   user: UserProfile;
   onOpenMobileMenu: () => void;
   onSelectView: (view: NavView) => void;
+  onLogout: () => void;
 }
 
 const VIEW_LABELS: Record<NavView, string> = {
@@ -34,6 +35,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   user,
   onOpenMobileMenu,
   onSelectView,
+  onLogout,
 }) => {
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -122,17 +124,35 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={() => onSelectView('settings')}
             aria-label="Account profile and settings"
+            title={user.email}
             className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white py-1 pl-1 pr-2.5 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 shrink-0"
           >
-            <img
-              src={user.avatarUrl}
-              alt={user.displayName}
-              referrerPolicy="no-referrer"
-              className="h-7 w-7 rounded-md object-cover bg-slate-200 dark:bg-slate-800"
-            />
-            <span className="hidden max-w-28 truncate text-xs font-medium text-slate-700 sm:inline dark:text-slate-200">
-              {user.displayName.split(' ')[0]}
+            {user.avatarUrl ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.displayName}
+                referrerPolicy="no-referrer"
+                className="h-7 w-7 rounded-md object-cover bg-slate-200 dark:bg-slate-800"
+              />
+            ) : (
+              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-xs font-semibold text-white">
+                {(user.displayName || user.email || 'S').charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="hidden max-w-36 truncate text-xs font-medium text-slate-700 sm:inline dark:text-slate-200">
+              {user.email || user.displayName}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="Log out"
+            title="Log out"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
+          >
+            <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Log out</span>
           </button>
         </div>
       </div>

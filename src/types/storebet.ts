@@ -23,6 +23,9 @@ export interface UserProfile {
   avatarUrl: string;
   planLabel: string;
   quotaBytes: number;
+  createdAt?: string;
+  lastSignInAt?: string;
+  providerLabel?: string;
 }
 
 export interface FolderItem {
