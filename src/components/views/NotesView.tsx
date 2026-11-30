@@ -129,8 +129,13 @@ export const NotesView: React.FC<NotesViewProps> = ({
 
           {filteredNotes.length === 0 ? (
             <div className="px-5 py-10 text-center">
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                No notes match the current filter.
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                {activeNotes.length === 0 ? 'No notes yet' : 'No notes match the current filter'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {activeNotes.length === 0
+                  ? 'Create a new note to start writing.'
+                  : 'Try another tag or clear your search.'}
               </p>
             </div>
           ) : (
@@ -182,7 +187,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   <span>
                     {saveState === 'saving'
                       ? 'Saving draft...'
-                      : 'Saved in Phase 1 preview · Firestore sync in Phase 5'}
+                      : 'Saved to your personal workspace'}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{wordCount} words</span>

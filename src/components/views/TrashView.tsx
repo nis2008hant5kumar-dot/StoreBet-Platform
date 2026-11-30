@@ -30,6 +30,10 @@ export const TrashView: React.FC<TrashViewProps> = ({
   const trashedNotes = notes.filter((n) => n.isTrashed);
 
   const totalCount = trashedFolders.length + trashedFiles.length + trashedNotes.length;
+  const trashedBytes = trashedFiles.reduce(
+    (acc, f) => acc + (Number.isFinite(f.sizeBytes) && f.sizeBytes > 0 ? f.sizeBytes : 0),
+    0
+  );
 
   return (
     <div className="space-y-6">
@@ -39,7 +43,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
             Recycle Bin
           </h2>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Restore deleted items or permanently purge them from your preview workspace.
+            {trashedBytes > 0
+              ? `Deleted files currently use ${formatBytes(trashedBytes)} of your quota. Permanently delete items or empty the bin to reclaim space.`
+              : 'Restore deleted items or permanently remove them from your workspace.'}
           </p>
         </div>
 

@@ -51,14 +51,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               {file.mimeType}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Binary streaming and signed Cloud Storage previews connect in Phases 3–4.
+              Metadata is stored in your personal workspace. Binary Cloud Storage streaming is not yet enabled.
             </p>
           </div>
         )}
 
         <dl className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 text-xs sm:grid-cols-2 dark:border-slate-800">
           <div>
-            <dt className="text-slate-400 dark:text-slate-500">Storage Path (Planned)</dt>
+            <dt className="text-slate-400 dark:text-slate-500">Workspace Path</dt>
             <dd className="mt-0.5 truncate font-mono text-slate-700 dark:text-slate-300">
               {file.storagePath}
             </dd>
@@ -105,7 +105,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
-            <span>Download Preview</span>
+            <span>File Info</span>
           </button>
         </div>
       </div>

@@ -3,25 +3,25 @@ import type { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import {
-  SAMPLE_ACTIVITY_LOGS,
-  SAMPLE_FILES,
-  SAMPLE_FOLDERS,
-  SAMPLE_NOTES,
-  SAMPLE_SHARES,
-  SAMPLE_USER,
-} from './data/sampleData';
+  DEFAULT_PLAN_LABEL,
+  DEFAULT_QUOTA_BYTES,
+  type WorkspaceState,
+  createEmptyWorkspace,
+  loadUserWorkspace,
+  revokeFileObjectUrls,
+  saveUserWorkspace,
+} from './utils/workspaceStorage';
 import type {
   ActivityLog,
   FileItem,
   FolderItem,
   NavView,
   NoteItem,
-  ShareRecord,
   ToastMessage,
   UserProfile,
 } from './types/storebet';
 import { useTheme } from './hooks/useTheme';
-import { inferCategoryFromMime } from './utils/formatters';
+import { calculateStorageBreakdown, inferCategoryFromMime } from './utils/formatters';
 import {
   type AuthRoute,
   isAuthRoute,
@@ -57,25 +57,7 @@ interface ConfirmActionState {
   onConfirm: () => void;
 }
 
-function buildScopedFolders(uid: string): FolderItem[] {
-  return SAMPLE_FOLDERS.map((folder) => ({ ...folder, ownerId: uid }));
-}
-
-function buildScopedFiles(uid: string): FileItem[] {
-  return SAMPLE_FILES.map((file) => ({
-    ...file,
-    ownerId: uid,
-    storagePath: `users/${uid}/files/${file.id}`,
-  }));
-}
-
-function buildScopedNotes(uid: string): NoteItem[] {
-  return SAMPLE_NOTES.map((note) => ({ ...note, ownerId: uid }));
-}
-
-function buildScopedShares(uid: string): ShareRecord[] {
-  return SAMPLE_SHARES.map((share) => ({ ...share, ownerId: uid }));
-}
+const UPLOAD_DEDUPE_WINDOW_MS = 1500;
 
 function resolveProviderLabel(fbUser: User | null): string {
   if (!fbUser || !fbUser.providerData.length) return 'Email & Password';
@@ -182,8 +164,8 @@ function AppContent() {
       email: firebaseUser?.email ?? '',
       emailVerified: firebaseUser?.emailVerified ?? false,
       avatarUrl: firebaseUser?.photoURL ?? '',
-      planLabel: SAMPLE_USER.planLabel,
-      quotaBytes: SAMPLE_USER.quotaBytes,
+      planLabel: DEFAULT_PLAN_LABEL,
+      quotaBytes: DEFAULT_QUOTA_BYTES,
       createdAt: firebaseUser?.metadata.creationTime,
       lastSignInAt: firebaseUser?.metadata.lastSignInTime,
       providerLabel: resolveProviderLabel(firebaseUser),
@@ -191,14 +173,15 @@ function AppContent() {
     [firebaseUser]
   );
 
-  const [folders, setFolders] = useState<FolderItem[]>(() => buildScopedFolders(''));
-  const [files, setFiles] = useState<FileItem[]>(() => buildScopedFiles(''));
-  const [notes, setNotes] = useState<NoteItem[]>(() => buildScopedNotes(''));
-  const [shares, setShares] = useState<ShareRecord[]>(() => buildScopedShares(''));
-  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(SAMPLE_ACTIVITY_LOGS);
+  const [workspace, setWorkspace] = useState<WorkspaceState & { uid: string | null }>(() => ({
+    uid: null,
+    ...createEmptyWorkspace(),
+  }));
+
+  const { folders, files, notes, shares, activityLogs } = workspace;
 
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(SAMPLE_NOTES[0]?.id ?? null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -216,27 +199,43 @@ function AppContent() {
   });
 
   const activeSessionUidRef = useRef<string | null>(null);
+  const filesRef = useRef<FileItem[]>(files);
+  filesRef.current = files;
+  const recentUploadFingerprintsRef = useRef<Map<string, number>>(new Map());
 
-  // Reset in-memory workspace state whenever the authenticated user UID changes or signs out
+  // Load isolated workspace state for the authenticated UID, or reset to empty on sign-out.
+  // Brand-new users always start with 0 bytes used and zero files, folders, notes, shares, or logs.
   useEffect(() => {
     const nextUid = isAuthenticated && firebaseUser ? firebaseUser.uid : null;
     if (activeSessionUidRef.current === nextUid) return;
     activeSessionUidRef.current = nextUid;
 
-    const ownerUid = nextUid ?? '';
-    setFolders(buildScopedFolders(ownerUid));
-    setFiles(buildScopedFiles(ownerUid));
-    setNotes(buildScopedNotes(ownerUid));
-    setShares(buildScopedShares(ownerUid));
-    setActivityLogs(SAMPLE_ACTIVITY_LOGS);
+    revokeFileObjectUrls(filesRef.current);
+    recentUploadFingerprintsRef.current.clear();
+
+    const loaded = nextUid ? loadUserWorkspace(nextUid) : createEmptyWorkspace();
+    setWorkspace({ uid: nextUid, ...loaded });
     setCurrentFolderId(null);
-    setSelectedNoteId(SAMPLE_NOTES[0]?.id ?? null);
+    setSelectedNoteId(null);
     setSearchQuery('');
     setMobileMenuOpen(false);
     setPreviewFile(null);
     setNewFolderModalOpen(false);
     setNewFolderName('');
   }, [isAuthenticated, firebaseUser]);
+
+  // Persist only the matching UID's own workspace state (never credentials or tokens)
+  useEffect(() => {
+    if (isAuthenticated && firebaseUser && workspace.uid === firebaseUser.uid) {
+      saveUserWorkspace(firebaseUser.uid, {
+        folders: workspace.folders,
+        files: workspace.files,
+        notes: workspace.notes,
+        shares: workspace.shares,
+        activityLogs: workspace.activityLogs,
+      });
+    }
+  }, [isAuthenticated, firebaseUser, workspace]);
 
   const globalUploadRef = useRef<HTMLInputElement>(null);
 
@@ -260,24 +259,21 @@ function AppContent() {
     }, 4200);
   };
 
-  const logActivity = (
+  const makeActivityEntry = (
     action: ActivityLog['action'],
     targetName: string,
     targetType: ActivityLog['targetType']
-  ) => {
-    const entry: ActivityLog = {
-      id: `act-${Date.now()}`,
-      actorName: user.displayName,
-      action,
-      targetName,
-      targetType,
-      timestamp: new Date().toISOString(),
-    };
-    setActivityLogs((prev) => [entry, ...prev]);
-  };
+  ): ActivityLog => ({
+    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    actorName: user.displayName,
+    action,
+    targetName,
+    targetType,
+    timestamp: new Date().toISOString(),
+  });
 
   const totalUsedBytes = useMemo(
-    () => files.filter((f) => !f.isTrashed).reduce((acc, f) => acc + f.sizeBytes, 0),
+    () => calculateStorageBreakdown(files).totalBytes,
     [files]
   );
 
@@ -298,11 +294,30 @@ function AppContent() {
   );
 
   const handleUploadLocalFiles = (fileList: FileList, targetFolderId: string | null) => {
+    if (!isAuthenticated || !user.uid) return;
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
+    const nowMs = Date.now();
+    for (const [key, ts] of recentUploadFingerprintsRef.current.entries()) {
+      if (nowMs - ts > UPLOAD_DEDUPE_WINDOW_MS) {
+        recentUploadFingerprintsRef.current.delete(key);
+      }
+    }
+
+    const batchFingerprints = new Set<string>();
     const added: FileItem[] = [];
+    let projectedTotalBytes = totalUsedBytes;
+
     for (const raw of incoming) {
+      const fingerprint = `${user.uid}:${raw.name}:${raw.size}:${raw.lastModified}`;
+      if (
+        batchFingerprints.has(fingerprint) ||
+        recentUploadFingerprintsRef.current.has(fingerprint)
+      ) {
+        continue;
+      }
+
       if (raw.size > MAX_PREVIEW_FILE_BYTES) {
         pushToast(
           `Skipped ${raw.name}`,
@@ -311,6 +326,19 @@ function AppContent() {
         );
         continue;
       }
+
+      if (projectedTotalBytes + raw.size > user.quotaBytes) {
+        pushToast(
+          `Storage quota exceeded`,
+          `Not enough remaining space to upload "${raw.name}".`,
+          'error'
+        );
+        continue;
+      }
+
+      batchFingerprints.add(fingerprint);
+      recentUploadFingerprintsRef.current.set(fingerprint, nowMs);
+
       const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const ext = raw.name.includes('.') ? raw.name.split('.').pop() || '' : '';
       const category = inferCategoryFromMime(raw.type, raw.name);
@@ -336,23 +364,36 @@ function AppContent() {
         createdAt: now,
         updatedAt: now,
       });
+      projectedTotalBytes += raw.size;
     }
 
     if (added.length > 0) {
-      setFiles((prev) => [...added, ...prev]);
-      logActivity('uploaded', added[0].name, 'file');
+      const logEntry = makeActivityEntry(
+        'uploaded',
+        added.length === 1 ? added[0].name : `${added.length} files`,
+        'file'
+      );
+      setWorkspace((prev) => {
+        if (prev.uid !== user.uid) return prev;
+        return {
+          ...prev,
+          files: [...added, ...prev.files],
+          activityLogs: [logEntry, ...prev.activityLogs],
+        };
+      });
       pushToast(
-        `Added ${added.length} ${added.length === 1 ? 'file' : 'files'} to preview`,
-        'Stored in local browser state for Phase 1. Cloud Storage sync arrives in Phase 3.',
+        `Uploaded ${added.length} ${added.length === 1 ? 'file' : 'files'}`,
+        'Added to your personal StoreBet workspace.',
         'success'
       );
     }
   };
 
   const handleCreateFolder = (name: string, parentId: string | null) => {
+    if (!isAuthenticated || !user.uid) return;
     const now = new Date().toISOString();
     const newFolder: FolderItem = {
-      id: `fld-${Date.now()}`,
+      id: `fld-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       ownerId: user.uid,
       parentId,
       name,
@@ -363,15 +404,23 @@ function AppContent() {
       createdAt: now,
       updatedAt: now,
     };
-    setFolders((prev) => [newFolder, ...prev]);
-    logActivity('created_folder', name, 'folder');
-    pushToast('Folder created', `"${name}" added to your workspace preview.`, 'success');
+    const logEntry = makeActivityEntry('created_folder', name, 'folder');
+    setWorkspace((prev) => {
+      if (prev.uid !== user.uid) return prev;
+      return {
+        ...prev,
+        folders: [newFolder, ...prev.folders],
+        activityLogs: [logEntry, ...prev.activityLogs],
+      };
+    });
+    pushToast('Folder created', `"${name}" added to your workspace.`, 'success');
   };
 
   const handleCreateNote = () => {
+    if (!isAuthenticated || !user.uid) return;
     const now = new Date().toISOString();
     const newNote: NoteItem = {
-      id: `note-${Date.now()}`,
+      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       ownerId: user.uid,
       folderId: null,
       title: 'Untitled Note',
@@ -383,51 +432,65 @@ function AppContent() {
       createdAt: now,
       updatedAt: now,
     };
-    setNotes((prev) => [newNote, ...prev]);
+    const logEntry = makeActivityEntry('edited_note', newNote.title, 'note');
+    setWorkspace((prev) => {
+      if (prev.uid !== user.uid) return prev;
+      return {
+        ...prev,
+        notes: [newNote, ...prev.notes],
+        activityLogs: [logEntry, ...prev.activityLogs],
+      };
+    });
     setSelectedNoteId(newNote.id);
     handleSelectView('notes');
-    logActivity('edited_note', newNote.title, 'note');
-    pushToast('New note created', 'Editing in Phase 1 local preview.', 'success');
+    pushToast('New note created', 'Added to your personal notes.', 'success');
   };
 
   const handleUpdateNote = (
     noteId: string,
     updates: Partial<Pick<NoteItem, 'title' | 'content' | 'tags'>>
   ) => {
-    setNotes((prev) =>
-      prev.map((n) =>
+    setWorkspace((prev) => ({
+      ...prev,
+      notes: prev.notes.map((n) =>
         n.id === noteId ? { ...n, ...updates, updatedAt: new Date().toISOString() } : n
-      )
-    );
+      ),
+    }));
   };
 
   const handleToggleFileFavorite = (fileId: string) => {
-    setFiles((prev) =>
-      prev.map((f) => (f.id === fileId ? { ...f, isFavorite: !f.isFavorite } : f))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((f) => (f.id === fileId ? { ...f, isFavorite: !f.isFavorite } : f)),
+    }));
     setPreviewFile((prev) =>
       prev && prev.id === fileId ? { ...prev, isFavorite: !prev.isFavorite } : prev
     );
   };
 
   const handleToggleFolderFavorite = (folderId: string) => {
-    setFolders((prev) =>
-      prev.map((f) => (f.id === folderId ? { ...f, isFavorite: !f.isFavorite } : f))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) =>
+        f.id === folderId ? { ...f, isFavorite: !f.isFavorite } : f
+      ),
+    }));
   };
 
   const handleToggleNoteFavorite = (noteId: string) => {
-    setNotes((prev) =>
-      prev.map((n) => (n.id === noteId ? { ...n, isFavorite: !n.isFavorite } : n))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      notes: prev.notes.map((n) => (n.id === noteId ? { ...n, isFavorite: !n.isFavorite } : n)),
+    }));
   };
 
   const handleRenameFile = (fileId: string, newName: string) => {
-    setFiles((prev) =>
-      prev.map((f) =>
+    setWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((f) =>
         f.id === fileId ? { ...f, name: newName, updatedAt: new Date().toISOString() } : f
-      )
-    );
+      ),
+    }));
     pushToast('File renamed', `Updated name to "${newName}".`, 'success');
   };
 
@@ -435,16 +498,18 @@ function AppContent() {
     setConfirmState({
       open: true,
       title: 'Move file to Recycle Bin?',
-      message: `"${file.name}" will be moved to the Recycle Bin and can be restored before permanent deletion.`,
+      message: `"${file.name}" will be moved to the Recycle Bin. It will still count toward your storage quota until permanently deleted.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        setFiles((prev) =>
-          prev.map((f) =>
+        const logEntry = makeActivityEntry('moved_to_bin', file.name, 'file');
+        setWorkspace((prev) => ({
+          ...prev,
+          files: prev.files.map((f) =>
             f.id === file.id ? { ...f, isTrashed: true, trashedAt: now } : f
-          )
-        );
-        logActivity('moved_to_bin', file.name, 'file');
+          ),
+          activityLogs: [logEntry, ...prev.activityLogs],
+        }));
         pushToast('Moved to Recycle Bin', file.name, 'info');
       },
     });
@@ -458,15 +523,17 @@ function AppContent() {
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        setFolders((prev) =>
-          prev.map((f) =>
+        const logEntry = makeActivityEntry('moved_to_bin', folder.name, 'folder');
+        setWorkspace((prev) => ({
+          ...prev,
+          folders: prev.folders.map((f) =>
             f.id === folder.id ? { ...f, isTrashed: true, trashedAt: now } : f
-          )
-        );
+          ),
+          activityLogs: [logEntry, ...prev.activityLogs],
+        }));
         if (currentFolderId === folder.id) {
           setCurrentFolderId(folder.parentId);
         }
-        logActivity('moved_to_bin', folder.name, 'folder');
         pushToast('Folder moved to Recycle Bin', folder.name, 'info');
       },
     });
@@ -480,12 +547,14 @@ function AppContent() {
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        setNotes((prev) =>
-          prev.map((n) =>
+        const logEntry = makeActivityEntry('moved_to_bin', note.title, 'note');
+        setWorkspace((prev) => ({
+          ...prev,
+          notes: prev.notes.map((n) =>
             n.id === note.id ? { ...n, isTrashed: true, trashedAt: now } : n
-          )
-        );
-        logActivity('moved_to_bin', note.title, 'note');
+          ),
+          activityLogs: [logEntry, ...prev.activityLogs],
+        }));
         pushToast('Note moved to Recycle Bin', note.title, 'info');
       },
     });
@@ -493,33 +562,48 @@ function AppContent() {
 
   const handleRestoreFolder = (folderId: string) => {
     const target = folders.find((f) => f.id === folderId);
-    setFolders((prev) =>
-      prev.map((f) => (f.id === folderId ? { ...f, isTrashed: false, trashedAt: null } : f))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) =>
+        f.id === folderId ? { ...f, isTrashed: false, trashedAt: null } : f
+      ),
+      activityLogs: target
+        ? [makeActivityEntry('restored', target.name, 'folder'), ...prev.activityLogs]
+        : prev.activityLogs,
+    }));
     if (target) {
-      logActivity('restored', target.name, 'folder');
       pushToast('Folder restored', target.name, 'success');
     }
   };
 
   const handleRestoreFile = (fileId: string) => {
     const target = files.find((f) => f.id === fileId);
-    setFiles((prev) =>
-      prev.map((f) => (f.id === fileId ? { ...f, isTrashed: false, trashedAt: null } : f))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((f) =>
+        f.id === fileId ? { ...f, isTrashed: false, trashedAt: null } : f
+      ),
+      activityLogs: target
+        ? [makeActivityEntry('restored', target.name, 'file'), ...prev.activityLogs]
+        : prev.activityLogs,
+    }));
     if (target) {
-      logActivity('restored', target.name, 'file');
       pushToast('File restored', target.name, 'success');
     }
   };
 
   const handleRestoreNote = (noteId: string) => {
     const target = notes.find((n) => n.id === noteId);
-    setNotes((prev) =>
-      prev.map((n) => (n.id === noteId ? { ...n, isTrashed: false, trashedAt: null } : n))
-    );
+    setWorkspace((prev) => ({
+      ...prev,
+      notes: prev.notes.map((n) =>
+        n.id === noteId ? { ...n, isTrashed: false, trashedAt: null } : n
+      ),
+      activityLogs: target
+        ? [makeActivityEntry('restored', target.title, 'note'), ...prev.activityLogs]
+        : prev.activityLogs,
+    }));
     if (target) {
-      logActivity('restored', target.title, 'note');
       pushToast('Note restored', target.title, 'success');
     }
   };
@@ -532,12 +616,19 @@ function AppContent() {
     setConfirmState({
       open: true,
       title: 'Permanently delete item?',
-      message: `"${name}" will be permanently removed from this preview workspace and cannot be recovered.`,
+      message: `"${name}" will be permanently removed and cannot be recovered.`,
       confirmLabel: 'Delete Forever',
       onConfirm: () => {
-        if (kind === 'folder') setFolders((prev) => prev.filter((f) => f.id !== id));
-        if (kind === 'file') setFiles((prev) => prev.filter((f) => f.id !== id));
-        if (kind === 'note') setNotes((prev) => prev.filter((n) => n.id !== id));
+        if (kind === 'file') {
+          const target = filesRef.current.find((f) => f.id === id);
+          if (target) revokeFileObjectUrls([target]);
+        }
+        setWorkspace((prev) => ({
+          ...prev,
+          folders: kind === 'folder' ? prev.folders.filter((f) => f.id !== id) : prev.folders,
+          files: kind === 'file' ? prev.files.filter((f) => f.id !== id) : prev.files,
+          notes: kind === 'note' ? prev.notes.filter((n) => n.id !== id) : prev.notes,
+        }));
         pushToast('Permanently deleted', name, 'info');
       },
     });
@@ -547,12 +638,16 @@ function AppContent() {
     setConfirmState({
       open: true,
       title: 'Empty Recycle Bin?',
-      message: 'All items currently in the Recycle Bin will be permanently deleted.',
+      message: 'All items currently in the Recycle Bin will be permanently deleted and their storage freed.',
       confirmLabel: 'Empty Bin',
       onConfirm: () => {
-        setFolders((prev) => prev.filter((f) => !f.isTrashed));
-        setFiles((prev) => prev.filter((f) => !f.isTrashed));
-        setNotes((prev) => prev.filter((n) => !n.isTrashed));
+        revokeFileObjectUrls(filesRef.current.filter((f) => f.isTrashed));
+        setWorkspace((prev) => ({
+          ...prev,
+          folders: prev.folders.filter((f) => !f.isTrashed),
+          files: prev.files.filter((f) => !f.isTrashed),
+          notes: prev.notes.filter((n) => !n.isTrashed),
+        }));
         pushToast('Recycle Bin emptied', undefined, 'success');
       },
     });
@@ -563,12 +658,13 @@ function AppContent() {
     setConfirmState({
       open: true,
       title: 'Revoke share link?',
-      message: `Recipients using "${target?.recipientLabel ?? 'this link'}" will immediately lose access once server share enforcement is active.`,
+      message: `Recipients using "${target?.recipientLabel ?? 'this link'}" will immediately lose access.`,
       confirmLabel: 'Revoke Access',
       onConfirm: () => {
-        setShares((prev) =>
-          prev.map((s) => (s.id === shareId ? { ...s, revoked: true } : s))
-        );
+        setWorkspace((prev) => ({
+          ...prev,
+          shares: prev.shares.map((s) => (s.id === shareId ? { ...s, revoked: true } : s)),
+        }));
         pushToast('Share revoked', target?.resourceName, 'info');
       },
     });
@@ -576,6 +672,7 @@ function AppContent() {
 
   const handleLogout = async () => {
     try {
+      revokeFileObjectUrls(filesRef.current);
       await logout();
       setSearchQuery('');
       setMobileMenuOpen(false);

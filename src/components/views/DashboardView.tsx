@@ -8,6 +8,7 @@ import {
   Clock,
   ArrowRight,
   Lock,
+  FileText,
 } from 'lucide-react';
 import type {
   ActivityLog,
@@ -92,8 +93,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .slice(0, 3);
 
   const favoriteFiles = activeFiles.filter((f) => f.isFavorite);
-  const { totalBytes, categories } = calculateStorageBreakdown(files);
-  const usedPercent = Math.min(100, (totalBytes / user.quotaBytes) * 100);
+  const { trashedBytes, totalBytes, categories } = calculateStorageBreakdown(files);
+  const usedPercent =
+    user.quotaBytes > 0 ? Math.min(100, (totalBytes / user.quotaBytes) * 100) : 0;
+  const remainingBytes = Math.max(0, user.quotaBytes - totalBytes);
 
   return (
     <div className="space-y-6">
@@ -104,8 +107,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Welcome back, {user.displayName.split(' ')[0]}
           </h2>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Phase 1 workspace preview with sample data · {activeFolders.length} folders ·{' '}
-            {activeFiles.length} files · {activeNotes.length} notes
+            Personal cloud workspace · {activeFolders.length}{' '}
+            {activeFolders.length === 1 ? 'folder' : 'folders'} · {activeFiles.length}{' '}
+            {activeFiles.length === 1 ? 'file' : 'files'} · {activeNotes.length}{' '}
+            {activeNotes.length === 1 ? 'note' : 'notes'}
           </p>
         </div>
 
@@ -145,12 +150,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Storage Quota
             </h3>
             <p className="mt-0.5 text-sm text-slate-500 tabular-nums dark:text-slate-400">
-              {formatBytes(totalBytes)} used of {formatBytes(user.quotaBytes)} available
+              {formatBytes(totalBytes)} used of {formatBytes(user.quotaBytes)} ·{' '}
+              {formatBytes(remainingBytes)} remaining
+              {trashedBytes > 0 ? ` (${formatBytes(trashedBytes)} in Recycle Bin)` : ''}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            <span>Private vault architecture · Firebase quotas enforced in Phase 3</span>
+            <span>Private to your account · Recycle Bin counts toward quota until emptied</span>
           </div>
         </div>
 
@@ -161,7 +168,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           aria-label={`Storage usage ${usedPercent.toFixed(1)}%`}
         >
           {categories.map((cat) => {
-            const widthPct = totalBytes > 0 ? (cat.bytes / user.quotaBytes) * 100 : 0;
+            const widthPct =
+              totalBytes > 0 && user.quotaBytes > 0 ? (cat.bytes / user.quotaBytes) * 100 : 0;
             if (widthPct <= 0) return null;
             return (
               <div
@@ -172,6 +180,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               />
             );
           })}
+          {trashedBytes > 0 && user.quotaBytes > 0 && (
+            <div
+              className="h-full bg-amber-400 transition-all dark:bg-amber-500"
+              style={{ width: `${Math.max((trashedBytes / user.quotaBytes) * 100, 0.8)}%` }}
+              title={`Recycle Bin: ${formatBytes(trashedBytes)}`}
+            />
+          )}
         </div>
 
         {/* 4-column Category Breakdown */}
@@ -213,12 +228,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {filteredRecentFiles.length === 0 ? (
             <div className="px-6 py-10 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                No files match your filter
+              <Upload className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+              <p className="mt-2.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                {query ? 'No files match your filter' : 'No files uploaded yet'}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Try clearing the search input or upload a new file.
+                {query
+                  ? 'Try clearing the search input or upload a new file.'
+                  : 'Upload your first file to start using your personal StoreBet storage.'}
               </p>
+              {!query && (
+                <button
+                  type="button"
+                  onClick={onTriggerUpload}
+                  className="mt-4 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Upload File</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -284,26 +312,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filteredRecentNotes.map((note) => (
-              <button
-                key={note.id}
-                type="button"
-                onClick={() => onOpenNote(note.id)}
-                className="block w-full px-6 py-4 text-left transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
-              >
-                <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {note.title}
-                </p>
-                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  {note.content.replace(/^#+\s*/gm, '').slice(0, 110)}
-                </p>
-                <p className="mt-2 text-xs text-slate-400 tabular-nums dark:text-slate-500">
-                  {note.tags.join(' · ')} · {formatRelativeTime(note.updatedAt)}
-                </p>
-              </button>
-            ))}
-          </div>
+          {filteredRecentNotes.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <FileText className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+              <p className="mt-2.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                {query ? 'No notes match your filter' : 'No notes yet'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {query
+                  ? 'Try clearing the search input or create a new note.'
+                  : 'Create your first note to store ideas, checklists, and project drafts.'}
+              </p>
+              {!query && (
+                <button
+                  type="button"
+                  onClick={onTriggerNewNote}
+                  className="mt-4 inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>New Note</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredRecentNotes.map((note) => (
+                <button
+                  key={note.id}
+                  type="button"
+                  onClick={() => onOpenNote(note.id)}
+                  className="block w-full px-6 py-4 text-left transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
+                >
+                  <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {note.title}
+                  </p>
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    {note.content.replace(/^#+\s*/gm, '').slice(0, 110)}
+                  </p>
+                  <p className="mt-2 text-xs text-slate-400 tabular-nums dark:text-slate-500">
+                    {note.tags.join(' · ')} · {formatRelativeTime(note.updatedAt)}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
@@ -333,36 +385,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {activeShares.slice(0, 3).map((share) => (
-              <div
-                key={share.id}
-                className="flex items-center justify-between gap-4 px-6 py-3.5"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    <Share2 className="h-4 w-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-                      {share.resourceName}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {share.recipientLabel} · {share.permission === 'edit' ? 'Can edit' : 'Read-only'}
-                      {share.passwordProtected ? ' · Password protected' : ''}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('shared')}
-                  className="text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+          {activeShares.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <Share2 className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+              <p className="mt-2.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                No personal shared items
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Everything in your workspace is currently private to your account.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {activeShares.slice(0, 3).map((share) => (
+                <div
+                  key={share.id}
+                  className="flex items-center justify-between gap-4 px-6 py-3.5"
                 >
-                  Manage
-                </button>
-              </div>
-            ))}
-          </div>
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      <Share2 className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {share.resourceName}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        {share.recipientLabel} · {share.permission === 'edit' ? 'Can edit' : 'Read-only'}
+                        {share.passwordProtected ? ' · Password protected' : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('shared')}
+                    className="text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    Manage
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Recent Activity */}
@@ -371,32 +435,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               Recent Activity
             </h3>
-            <span className="text-xs text-slate-400 dark:text-slate-500">Audit preview</span>
+            <span className="text-xs text-slate-400 dark:text-slate-500">Account activity</span>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {activityLogs.slice(0, 4).map((log) => (
-              <div
-                key={log.id}
-                className="flex items-center justify-between gap-4 px-6 py-3.5"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                    <Clock className="h-4 w-4" aria-hidden="true" />
+          {activityLogs.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <Clock className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+              <p className="mt-2.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                No recent activity
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Uploads, new folders, notes, and shares will appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {activityLogs.slice(0, 4).map((log) => (
+                <div
+                  key={log.id}
+                  className="flex items-center justify-between gap-4 px-6 py-3.5"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                      <Clock className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm text-slate-800 dark:text-slate-200">
+                        <span className="font-medium">{ACTION_LABELS[log.action]}</span>{' '}
+                        <span className="text-slate-600 dark:text-slate-400">{log.targetName}</span>
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm text-slate-800 dark:text-slate-200">
-                      <span className="font-medium">{ACTION_LABELS[log.action]}</span>{' '}
-                      <span className="text-slate-600 dark:text-slate-400">{log.targetName}</span>
-                    </p>
-                  </div>
+                  <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0 dark:text-slate-500">
+                    {formatRelativeTime(log.timestamp)}
+                  </span>
                 </div>
-                <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap shrink-0 dark:text-slate-500">
-                  {formatRelativeTime(log.timestamp)}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

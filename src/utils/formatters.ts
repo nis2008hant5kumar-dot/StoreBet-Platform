@@ -1,10 +1,10 @@
 import type { FileCategory, FileItem } from '../types/storebet';
 
 export function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
   const value = bytes / Math.pow(k, i);
   const decimals = i === 0 ? 0 : value >= 100 ? 0 : 1;
   return `${value.toFixed(decimals)} ${sizes[i]}`;
@@ -56,11 +56,18 @@ export interface CategoryUsage {
   count: number;
 }
 
+function safeFileSize(file: FileItem): number {
+  return Number.isFinite(file.sizeBytes) && file.sizeBytes > 0 ? file.sizeBytes : 0;
+}
+
 export function calculateStorageBreakdown(files: FileItem[]): {
+  activeBytes: number;
+  trashedBytes: number;
   totalBytes: number;
   categories: CategoryUsage[];
 } {
   const activeFiles = files.filter((f) => !f.isTrashed);
+  const trashedFiles = files.filter((f) => f.isTrashed);
   const totals: Record<string, { bytes: number; count: number }> = {
     Documents: { bytes: 0, count: 0 },
     Photos: { bytes: 0, count: 0 },
@@ -69,24 +76,29 @@ export function calculateStorageBreakdown(files: FileItem[]): {
   };
 
   for (const file of activeFiles) {
+    const size = safeFileSize(file);
     if (file.category === 'document' || file.category === 'code') {
-      totals.Documents.bytes += file.sizeBytes;
+      totals.Documents.bytes += size;
       totals.Documents.count += 1;
     } else if (file.category === 'image') {
-      totals.Photos.bytes += file.sizeBytes;
+      totals.Photos.bytes += size;
       totals.Photos.count += 1;
     } else if (file.category === 'video' || file.category === 'audio') {
-      totals.Media.bytes += file.sizeBytes;
+      totals.Media.bytes += size;
       totals.Media.count += 1;
     } else {
-      totals.Archives.bytes += file.sizeBytes;
+      totals.Archives.bytes += size;
       totals.Archives.count += 1;
     }
   }
 
-  const totalBytes = activeFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+  const activeBytes = activeFiles.reduce((acc, f) => acc + safeFileSize(f), 0);
+  const trashedBytes = trashedFiles.reduce((acc, f) => acc + safeFileSize(f), 0);
+  const totalBytes = activeBytes + trashedBytes;
 
   return {
+    activeBytes,
+    trashedBytes,
     totalBytes,
     categories: [
       {

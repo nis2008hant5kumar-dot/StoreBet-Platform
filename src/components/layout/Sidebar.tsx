@@ -55,7 +55,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
-  const usagePercent = Math.min(100, Math.max(1, (totalUsedBytes / quotaBytes) * 100));
+  const usagePercent =
+    totalUsedBytes > 0 && quotaBytes > 0
+      ? Math.min(100, (totalUsedBytes / quotaBytes) * 100)
+      : 0;
+  const barWidthPercent = totalUsedBytes > 0 ? Math.max(usagePercent, 1) : 0;
 
   const renderContent = () => (
     <div className="flex h-full flex-col justify-between bg-white px-4 py-5 dark:bg-slate-900">
@@ -210,7 +214,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <div
               className="h-full rounded-full bg-blue-600 transition-all dark:bg-blue-500"
-              style={{ width: `${usagePercent}%` }}
+              style={{ width: `${barWidthPercent}%` }}
             />
           </div>
           <p className="mt-2 text-xs text-slate-500 tabular-nums dark:text-slate-400">
@@ -231,7 +235,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
 
         <p className="px-2 text-[11px] text-slate-400 dark:text-slate-500">
-          Firebase Auth Active · Workspace Preview
+          Firebase Auth Active · Private Vault
         </p>
       </div>
     </div>

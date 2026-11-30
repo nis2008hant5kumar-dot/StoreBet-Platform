@@ -257,10 +257,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
       {isDragging && (
         <div className="rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/70 px-6 py-8 text-center dark:bg-blue-950/40">
           <p className="font-display text-sm font-semibold text-blue-700 dark:text-blue-300">
-            Drop files to preview upload in StoreBet
+            Drop files to upload to StoreBet
           </p>
           <p className="mt-1 text-xs text-blue-600/80 dark:text-blue-400/80">
-            Phase 1 stores local preview files in browser memory; Cloud Storage uploads arrive in Phase 3.
+            Files are added directly to your personal workspace storage.
           </p>
         </div>
       )}
