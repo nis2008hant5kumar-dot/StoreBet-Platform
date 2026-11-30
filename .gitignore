@@ -1,8 +1,82 @@
+# Dependencies & package manager caches
 node_modules/
+.pnp
+.pnp.*
+.yarn/*
+.pnpm-store/
+
+# Build outputs & framework / bundler caches
 build/
 dist/
-coverage/
-.DS_Store
-*.log
-.env*
+dist-ssr/
+dev-dist/
+.vite/
+.vite-temp/
+.cache/
+.parcel-cache/
+.turbo/
+.vercel/
+*.tsbuildinfo
+
+# Environment files (allow template only)
+.env
+.env.*
 !.env.example
+
+# Private keys, certificates & secret files
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+gcp-credentials*.json
+google-credentials*.json
+credentials.json
+secrets.json
+.secrets/
+secrets/
+
+# Firebase CLI cache, local emulator state & debug logs
+# (Preserves firebase.json, .firebaserc, firestore.rules, storage.rules)
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+database-debug.log
+pubsub-debug.log
+storage-debug.log
+emulator-data/
+firebase-export-*
+
+# Coverage, logs & temporary artifacts
+coverage/
+.nyc_output/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+bun-debug.log*
+*.tmp
+*.temp
+tmp/
+temp/
+
+# Operating system & local IDE settings
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~

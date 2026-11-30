@@ -1,17 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  browserLocalPersistence,
-  browserSessionPersistence,
-  createUserWithEmailAndPassword,
-  reload,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  setPersistence,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-} from 'firebase/auth';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -23,24 +10,15 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
-import { auth, googleProvider } from '../../lib/firebase';
+import { useAuth } from '../../context/AuthContext';
 import type { AuthRoute } from '../../utils/routing';
-
-export interface VerificationState {
-  email: string;
-  sent: boolean;
-  error: string | null;
-  reason: 'registered' | 'unverified-login' | 'direct';
-}
 
 interface AuthScreenProps {
   route: AuthRoute;
   onNavigateAuth: (nextRoute: AuthRoute) => void;
+  onAuthenticatedRedirect: () => void;
   resolvedTheme: 'light' | 'dark';
   onToggleTheme: () => void;
-  onSetAuthFlowBusy: (busy: boolean) => void;
-  verificationState: VerificationState;
-  onUpdateVerificationState: (state: VerificationState) => void;
 }
 
 function evaluatePasswordStrength(password: string): {
@@ -192,12 +170,18 @@ function mapResetError(error: unknown): string {
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   route,
   onNavigateAuth,
+  onAuthenticatedRedirect,
   resolvedTheme,
   onToggleTheme,
-  onSetAuthFlowBusy,
-  verificationState,
-  onUpdateVerificationState,
 }) => {
+  const {
+    verificationState,
+    signInWithEmail,
+    registerWithEmail,
+    signInWithGoogle,
+    sendPasswordReset,
+    resendVerificationEmail,
+  } = useAuth();
   // Login state
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -232,19 +216,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const passwordStrength = useMemo(() => evaluatePasswordStrength(regPassword), [regPassword]);
 
-  // Keep Firebase persistence synced ahead of click events so signInWithPopup preserves user activation
-  useEffect(() => {
-    const targetPersistence =
-      route === '/login' && !rememberMe ? browserSessionPersistence : browserLocalPersistence;
-    void setPersistence(auth, targetPersistence).catch((err) => {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      console.error('[StoreBet Auth] Persistence sync error:', code || 'unknown');
-    });
-  }, [rememberMe, route]);
-
   const switchRoute = (next: AuthRoute) => {
     setErrorMessage(null);
     setResetSuccess(null);
@@ -264,34 +235,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     setErrorMessage(null);
     setIsSubmitting(true);
-    onSetAuthFlowBusy(true);
 
     try {
-      await setPersistence(
-        auth,
-        rememberMe ? browserLocalPersistence : browserSessionPersistence
-      );
-      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, loginPassword);
-      await reload(cred.user);
-
-      if (!cred.user.emailVerified) {
-        const unverifiedEmail = cred.user.email || trimmedEmail;
-        await signOut(auth);
-        onUpdateVerificationState({
-          email: unverifiedEmail,
-          sent: false,
-          error: null,
-          reason: 'unverified-login',
-        });
-        setResendEmail(unverifiedEmail);
+      const result = await signInWithEmail(trimmedEmail, loginPassword, rememberMe);
+      if (result.outcome === 'unverified') {
+        setResendEmail(result.email);
         onNavigateAuth('/verify-email');
         return;
       }
-      // Verified user stays signed in; App.tsx redirects to returnTo or /dashboard
+      onAuthenticatedRedirect();
     } catch (err) {
       setErrorMessage(mapLoginError(err));
     } finally {
-      onSetAuthFlowBusy(false);
       setIsSubmitting(false);
     }
   };
@@ -326,38 +281,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     setErrorMessage(null);
     setIsSubmitting(true);
-    onSetAuthFlowBusy(true);
 
     try {
-      const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, regPassword);
-      await updateProfile(cred.user, { displayName: trimmedName });
-
-      let sent = false;
-      let sendError: string | null = null;
-      try {
-        await sendEmailVerification(cred.user);
-        sent = true;
-      } catch {
-        sendError =
-          'Your account was created, but we could not send the verification email right now. Use Resend Verification Email below.';
-      }
-
-      await signOut(auth);
-
-      onUpdateVerificationState({
-        email: trimmedEmail,
-        sent,
-        error: sendError,
-        reason: 'registered',
-      });
-      setResendEmail(trimmedEmail);
+      const nextVerification = await registerWithEmail(trimmedName, trimmedEmail, regPassword);
+      setResendEmail(nextVerification.email);
       setRegPassword('');
       setRegConfirmPassword('');
       onNavigateAuth('/verify-email');
     } catch (err) {
       setErrorMessage(mapRegisterError(err));
     } finally {
-      onSetAuthFlowBusy(false);
       setIsSubmitting(false);
     }
   };
@@ -366,30 +299,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (isSubmitting || isGoogleSubmitting) return;
     setErrorMessage(null);
     setIsGoogleSubmitting(true);
-    onSetAuthFlowBusy(true);
 
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      await reload(cred.user);
-
-      if (!cred.user.emailVerified) {
-        const targetEmail = cred.user.email || '';
-        await signOut(auth);
-        onUpdateVerificationState({
-          email: targetEmail,
-          sent: false,
-          error: null,
-          reason: 'unverified-login',
-        });
-        setResendEmail(targetEmail);
+      const result = await signInWithGoogle();
+      if (result.outcome === 'unverified') {
+        setResendEmail(result.email);
         onNavigateAuth('/verify-email');
         return;
       }
-      // Verified Google user stays signed in; App.tsx handles returnTo redirect
+      onAuthenticatedRedirect();
     } catch (err) {
       setErrorMessage(mapGoogleError(err));
     } finally {
-      onSetAuthFlowBusy(false);
       setIsGoogleSubmitting(false);
     }
   };
@@ -409,7 +330,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSubmitting(true);
 
     try {
-      await sendPasswordResetEmail(auth, trimmedEmail);
+      await sendPasswordReset(trimmedEmail);
       setResetSuccess(
         `If an account exists for ${trimmedEmail}, a password reset link has been sent. Check your inbox and spam folder.`
       );
@@ -435,37 +356,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     setResendStatus(null);
     setIsSubmitting(true);
-    onSetAuthFlowBusy(true);
 
     try {
-      const cred = await signInWithEmailAndPassword(auth, targetEmail, resendPassword);
-      await reload(cred.user);
+      const res = await resendVerificationEmail(targetEmail, resendPassword);
+      setResendPassword('');
+      setShowResendForm(false);
 
-      if (cred.user.emailVerified) {
-        await signOut(auth);
-        setResendPassword('');
-        setShowResendForm(false);
+      if (res.alreadyVerified) {
         setResendStatus({
           type: 'success',
-          message: 'Your email address is already verified. Click Go to Login to sign in.',
+          message: 'Your email address is already verified. Click Login to sign in.',
         });
         return;
       }
 
-      await sendEmailVerification(cred.user);
-      await signOut(auth);
-
-      onUpdateVerificationState({
-        email: targetEmail,
-        sent: true,
-        error: null,
-        reason: 'registered',
-      });
-      setResendPassword('');
-      setShowResendForm(false);
       setResendStatus({
         type: 'success',
-        message: `We have sent you a verification email to ${targetEmail}. Please verify it and log in.`,
+        message: `We have sent you a verification email to ${res.email}. Please verify it and log in.`,
       });
     } catch (err) {
       const code =
@@ -493,7 +400,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         });
       }
     } finally {
-      onSetAuthFlowBusy(false);
       setIsSubmitting(false);
     }
   };

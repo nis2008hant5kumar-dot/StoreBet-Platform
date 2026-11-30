@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
-import { auth } from './lib/firebase';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import {
   SAMPLE_ACTIVITY_LOGS,
   SAMPLE_FILES,
@@ -29,7 +29,7 @@ import {
   sanitizeReturnTo,
   VIEW_TO_PATH,
 } from './utils/routing';
-import { AuthScreen, type VerificationState } from './components/auth/AuthScreen';
+import { AuthScreen } from './components/auth/AuthScreen';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MobileNav } from './components/layout/MobileNav';
@@ -85,8 +85,9 @@ function resolveProviderLabel(fbUser: User | null): string {
   return ids[0] || 'Firebase Auth';
 }
 
-export default function App() {
+function AppContent() {
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme();
+  const { status, firebaseUser, logout } = useAuth();
 
   const [locationPath, setLocationPath] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
@@ -129,52 +130,24 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [authFlowBusy, setAuthFlowBusy] = useState(false);
-  const [verificationState, setVerificationState] = useState<VerificationState>({
-    email: '',
-    sent: false,
-    error: null,
-    reason: 'direct',
-  });
+  const isAuthenticated = status === 'authenticated' && Boolean(firebaseUser);
 
+  // Route guard based on the 4 explicit auth states:
+  // loading -> wait (no redirect)
+  // unverified -> /verify-email
+  // signed-out -> /login (preserving valid private returnTo)
+  // authenticated -> intended returnTo or /dashboard (never loop back to /login)
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseUser(fbUser);
-      setAuthLoading(false);
-    });
-    return () => unsubscribe();
-  }, []);
+    if (status === 'loading') return;
 
-  // Enforce email verification for stale unverified sessions outside active signup/login checks
-  useEffect(() => {
-    if (authLoading || authFlowBusy) return;
-    if (firebaseUser && !firebaseUser.emailVerified) {
-      const unverifiedEmail = firebaseUser.email || '';
-      setVerificationState((prev) => ({
-        email: unverifiedEmail || prev.email,
-        sent: prev.email === unverifiedEmail ? prev.sent : false,
-        error: prev.error,
-        reason: prev.reason === 'registered' ? 'registered' : 'unverified-login',
-      }));
-      void signOut(auth);
-      navigateTo('/verify-email', true);
+    if (status === 'unverified') {
+      if (locationPath !== '/verify-email') {
+        navigateTo('/verify-email', true);
+      }
+      return;
     }
-  }, [authLoading, authFlowBusy, firebaseUser, navigateTo]);
 
-  const isAuthenticated =
-    !authLoading &&
-    !authFlowBusy &&
-    Boolean(firebaseUser) &&
-    Boolean(firebaseUser?.emailVerified);
-
-  // Mandatory route protection: redirect signed-out/unverified users to /login?returnTo=...,
-  // and redirect authenticated users away from / or auth routes to returnTo or /dashboard.
-  useEffect(() => {
-    if (authLoading || authFlowBusy) return;
-
-    if (!isAuthenticated) {
+    if (status === 'signed-out') {
       if (!isAuthRoute(locationPath)) {
         const candidate = sanitizeReturnTo(`${locationPath}${locationSearch}`);
         const loginUrl =
@@ -196,7 +169,7 @@ export default function App() {
     if (pathToNavView(locationPath) === null) {
       navigateTo('/dashboard', true);
     }
-  }, [authLoading, authFlowBusy, isAuthenticated, locationPath, locationSearch, navigateTo]);
+  }, [status, locationPath, locationSearch, navigateTo]);
 
   const activeView: NavView = pathToNavView(locationPath) ?? 'dashboard';
 
@@ -603,8 +576,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
-      setVerificationState({ email: '', sent: false, error: null, reason: 'direct' });
+      await logout();
       setSearchQuery('');
       setMobileMenuOpen(false);
       setPreviewFile(null);
@@ -627,8 +599,14 @@ export default function App() {
     [locationSearch, navigateTo]
   );
 
-  // 1. StoreBet-branded auth resolution loading screen (prevents flashing private routes)
-  if (authLoading || (authFlowBusy && Boolean(firebaseUser))) {
+  const handleAuthenticatedRedirect = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    const destination = sanitizeReturnTo(params.get('returnTo'));
+    navigateTo(destination, true);
+  }, [navigateTo]);
+
+  // 1. StoreBet-branded auth resolution loading screen (never redirect to /login while restoring session)
+  if (status === 'loading') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         <div className="flex items-center gap-2.5">
@@ -661,16 +639,19 @@ export default function App() {
 
   // 2. Full-screen dedicated authentication pages for signed-out or unverified users
   if (!isAuthenticated) {
-    const authRoute: AuthRoute = isAuthRoute(locationPath) ? locationPath : '/login';
+    const authRoute: AuthRoute =
+      status === 'unverified'
+        ? '/verify-email'
+        : isAuthRoute(locationPath)
+          ? locationPath
+          : '/login';
     return (
       <AuthScreen
         route={authRoute}
         onNavigateAuth={handleNavigateAuth}
+        onAuthenticatedRedirect={handleAuthenticatedRedirect}
         resolvedTheme={resolvedTheme}
         onToggleTheme={toggleTheme}
-        onSetAuthFlowBusy={setAuthFlowBusy}
-        verificationState={verificationState}
-        onUpdateVerificationState={setVerificationState}
       />
     );
   }
@@ -928,5 +909,13 @@ export default function App() {
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }

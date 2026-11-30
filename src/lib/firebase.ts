@@ -2,12 +2,17 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyCocuyE0PSkhCEgfBC_3h_Kyui6kShXjJY',
-  authDomain: 'storebet-9b198.firebaseapp.com',
-  projectId: 'storebet-9b198',
-  storageBucket: 'storebet-9b198.firebasestorage.app',
-  messagingSenderId: '976546831878',
-  appId: '1:976546831878:web:df43cd5cf9f6c91f826d87',
+  apiKey:
+    import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCocuyE0PSkhCEgfBC_3h_Kyui6kShXjJY',
+  authDomain:
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'storebet-9b198.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'storebet-9b198',
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'storebet-9b198.firebasestorage.app',
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '976546831878',
+  appId:
+    import.meta.env.VITE_FIREBASE_APP_ID || '1:976546831878:web:df43cd5cf9f6c91f826d87',
 };
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
