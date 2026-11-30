@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
@@ -134,6 +134,12 @@ function mapGoogleError(error: unknown): string {
       ? String((error as { code?: unknown }).code)
       : '';
 
+  if (code) {
+    console.error('[StoreBet Auth] Google sign-in error:', code);
+  } else {
+    console.error('[StoreBet Auth] Google sign-in failed with unexpected error');
+  }
+
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return 'Google sign-in was canceled before completion.';
   }
@@ -150,10 +156,17 @@ function mapGoogleError(error: unknown): string {
     return 'This Google account has been disabled.';
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'Google sign-in is not enabled in the Firebase Console yet.';
+    return 'Google sign-in is not enabled in Firebase Console (Authentication → Sign-in method).';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not authorized for Google sign-in in Firebase Console.';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/web-storage-unsupported') {
+    return 'Browser storage is blocked or partitioned. Enable cookies/storage for this site or open StoreBet in its own tab.';
+  }
+  if (code === 'auth/bad-request' || code === 'auth/invalid-api-key') {
+    return 'Firebase rejected the OAuth request. Verify Authorized Domains and API key restrictions for project storebet-9b198.';
   }
   return 'Google sign-in failed. Please try again.';
 }
@@ -218,6 +231,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const passwordStrength = useMemo(() => evaluatePasswordStrength(regPassword), [regPassword]);
+
+  // Keep Firebase persistence synced ahead of click events so signInWithPopup preserves user activation
+  useEffect(() => {
+    const targetPersistence =
+      route === '/login' && !rememberMe ? browserSessionPersistence : browserLocalPersistence;
+    void setPersistence(auth, targetPersistence).catch((err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      console.error('[StoreBet Auth] Persistence sync error:', code || 'unknown');
+    });
+  }, [rememberMe, route]);
 
   const switchRoute = (next: AuthRoute) => {
     setErrorMessage(null);
@@ -343,10 +369,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     onSetAuthFlowBusy(true);
 
     try {
-      await setPersistence(
-        auth,
-        route === '/login' && !rememberMe ? browserSessionPersistence : browserLocalPersistence
-      );
       const cred = await signInWithPopup(auth, googleProvider);
       await reload(cred.user);
 

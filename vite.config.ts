@@ -48,7 +48,7 @@ export default defineConfig(() => {
         workbox: {
           // Cache only public application shell assets; never cache private APIs or user storage payloads
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

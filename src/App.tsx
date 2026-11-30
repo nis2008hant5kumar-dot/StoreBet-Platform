@@ -628,7 +628,7 @@ export default function App() {
   );
 
   // 1. StoreBet-branded auth resolution loading screen (prevents flashing private routes)
-  if (authLoading || authFlowBusy) {
+  if (authLoading || (authFlowBusy && Boolean(firebaseUser))) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         <div className="flex items-center gap-2.5">
