@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Star, Trash2, Lock } from 'lucide-react';
 import type { FileItem } from '../../types/storebet';
 import {
@@ -6,10 +6,12 @@ import {
   formatShortDate,
   getCategoryLabel,
 } from '../../utils/formatters';
+import { loadMediaBlob } from '../../utils/mediaStore';
 import { Modal } from '../common/Modal';
 import { FileIconBadge } from '../common/FileIconBadge';
 
 interface FilePreviewModalProps {
+  uid: string;
   file: FileItem | null;
   onClose: () => void;
   onToggleFavorite: (fileId: string) => void;
@@ -18,12 +20,45 @@ interface FilePreviewModalProps {
 }
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
+  uid,
   file,
   onClose,
   onToggleFavorite,
   onTrashFile,
   onPreviewDownload,
 }) => {
+  const [resolvedThumb, setResolvedThumb] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+
+    if (!file || file.category !== 'image') {
+      setResolvedThumb(null);
+      return;
+    }
+
+    if (file.thumbnailUrl) {
+      setResolvedThumb(file.thumbnailUrl);
+      return;
+    }
+
+    const loadPreview = async () => {
+      if (!uid) return;
+      const blob = await loadMediaBlob(uid, file.mediaAssetId || file.id);
+      if (!active || !blob) return;
+      objectUrl = URL.createObjectURL(blob);
+      setResolvedThumb(objectUrl);
+    };
+
+    void loadPreview();
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [uid, file]);
+
   if (!file) return null;
 
   return (
@@ -31,14 +66,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       open={!!file}
       onClose={onClose}
       title={file.name}
-      description={`${getCategoryLabel(file.category)} · ${formatBytes(file.sizeBytes)} · Modified ${formatShortDate(file.updatedAt)}`}
+      description={`${getCategoryLabel(file.category, file.kind)} · ${formatBytes(file.sizeBytes)} · Modified ${formatShortDate(file.updatedAt)}`}
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-5">
-        {file.thumbnailUrl ? (
+        {resolvedThumb ? (
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
             <img
-              src={file.thumbnailUrl}
+              src={resolvedThumb}
               alt={file.name}
               referrerPolicy="no-referrer"
               className="max-h-96 w-full object-contain"
@@ -46,12 +81,12 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-950/60">
-            <FileIconBadge category={file.category} size="lg" />
+            <FileIconBadge category={file.category} kind={file.kind} size="lg" />
             <p className="mt-3 text-sm font-medium text-slate-800 dark:text-slate-200">
               {file.mimeType}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Metadata is stored in your personal workspace. Binary Cloud Storage streaming is not yet enabled.
+              Stored in your private StoreBet workspace. Use Download to save a local copy.
             </p>
           </div>
         )}
@@ -105,7 +140,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
-            <span>File Info</span>
+            <span>Download</span>
           </button>
         </div>
       </div>

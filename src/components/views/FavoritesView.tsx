@@ -109,13 +109,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({
                 onClick={() => onOpenFile(file)}
                 className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
               >
-                <FileIconBadge category={file.category} />
+                <FileIconBadge category={file.category} kind={file.kind} />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                     {file.name}
                   </p>
                   <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                    File · {formatBytes(file.sizeBytes)} · {formatShortDate(file.updatedAt)}
+                    {file.kind === 'document' ? 'StoreBet Doc' : 'File'} · {formatBytes(file.sizeBytes)} · {formatShortDate(file.updatedAt)}
                   </p>
                 </div>
               </button>

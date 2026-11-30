@@ -13,8 +13,11 @@ import {
 } from './utils/workspaceStorage';
 import type {
   ActivityLog,
+  DocumentBlock,
+  DocumentRecord,
   FileItem,
   FolderItem,
+  MediaAssetRecord,
   NavView,
   NoteItem,
   ToastMessage,
@@ -22,6 +25,18 @@ import type {
 } from './types/storebet';
 import { useTheme } from './hooks/useTheme';
 import { calculateStorageBreakdown, inferCategoryFromMime } from './utils/formatters';
+import { deleteMediaBlob, loadMediaBlob, saveMediaBlob } from './utils/mediaStore';
+import {
+  bulkDeleteFilesPermanentlyInWorkspace,
+  bulkMoveFilesInWorkspace,
+  bulkTrashFilesInWorkspace,
+  collectOrphanedMediaAssetIds,
+  computeDocumentByteSize,
+  createDocumentInWorkspace,
+  exportDocumentAsMarkdown,
+  registerDocumentMediaAsset,
+  updateDocumentInWorkspace,
+} from './utils/workspaceOperations';
 import {
   type AuthRoute,
   isAuthRoute,
@@ -36,8 +51,10 @@ import { MobileNav } from './components/layout/MobileNav';
 import { OfflineBanner } from './components/pwa/OfflineBanner';
 import { ToastContainer } from './components/common/Toast';
 import { ConfirmDialog } from './components/common/ConfirmDialog';
+import { FolderPickerModal } from './components/common/FolderPickerModal';
 import { Modal } from './components/common/Modal';
 import { FilePreviewModal } from './components/common/FilePreviewModal';
+import { DocumentEditorView } from './components/editor/DocumentEditorView';
 import { DashboardView } from './components/views/DashboardView';
 import { FilesView } from './components/views/FilesView';
 import { NotesView } from './components/views/NotesView';
@@ -178,7 +195,7 @@ function AppContent() {
     ...createEmptyWorkspace(),
   }));
 
-  const { folders, files, notes, shares, activityLogs } = workspace;
+  const { folders, files, documents, mediaAssets, notes, shares, activityLogs } = workspace;
 
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -186,6 +203,7 @@ function AppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [previewFile, setPreviewFile] = useState<FileItem | null>(null);
+  const [moveTargetFileIds, setMoveTargetFileIds] = useState<string[] | null>(null);
   const [newFolderModalOpen, setNewFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -199,6 +217,8 @@ function AppContent() {
   });
 
   const activeSessionUidRef = useRef<string | null>(null);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
   const filesRef = useRef<FileItem[]>(files);
   filesRef.current = files;
   const recentUploadFingerprintsRef = useRef<Map<string, number>>(new Map());
@@ -214,12 +234,15 @@ function AppContent() {
     recentUploadFingerprintsRef.current.clear();
 
     const loaded = nextUid ? loadUserWorkspace(nextUid) : createEmptyWorkspace();
-    setWorkspace({ uid: nextUid, ...loaded });
+    const hydrated = { uid: nextUid, ...loaded };
+    workspaceRef.current = hydrated;
+    setWorkspace(hydrated);
     setCurrentFolderId(null);
     setSelectedNoteId(null);
     setSearchQuery('');
     setMobileMenuOpen(false);
     setPreviewFile(null);
+    setMoveTargetFileIds(null);
     setNewFolderModalOpen(false);
     setNewFolderName('');
   }, [isAuthenticated, firebaseUser]);
@@ -230,12 +253,53 @@ function AppContent() {
       saveUserWorkspace(firebaseUser.uid, {
         folders: workspace.folders,
         files: workspace.files,
+        documents: workspace.documents,
+        mediaAssets: workspace.mediaAssets,
         notes: workspace.notes,
         shares: workspace.shares,
         activityLogs: workspace.activityLogs,
       });
     }
   }, [isAuthenticated, firebaseUser, workspace]);
+
+  const activeDocumentId = useMemo(() => {
+    if (activeView !== 'files' || !locationPath.startsWith('/files/doc/')) return null;
+    const rawId = locationPath.slice('/files/doc/'.length).trim();
+    if (!rawId) return null;
+    try {
+      return decodeURIComponent(rawId);
+    } catch {
+      return rawId;
+    }
+  }, [activeView, locationPath]);
+
+  const activeDocument: DocumentRecord | null = useMemo(() => {
+    if (!activeDocumentId || !user.uid) return null;
+    return (
+      documents.find(
+        (d) => d.id === activeDocumentId && d.ownerId === user.uid && !d.isTrashed
+      ) ?? null
+    );
+  }, [activeDocumentId, documents, user.uid]);
+
+  useEffect(() => {
+    if (
+      isAuthenticated &&
+      workspace.uid === user.uid &&
+      activeDocumentId &&
+      !activeDocument
+    ) {
+      navigateTo('/files', true);
+    }
+  }, [isAuthenticated, workspace.uid, user.uid, activeDocumentId, activeDocument, navigateTo]);
+
+  const authorizedImages = useMemo(
+    () =>
+      files.filter(
+        (f) => f.ownerId === user.uid && !f.isTrashed && f.category === 'image'
+      ),
+    [files, user.uid]
+  );
 
   const globalUploadRef = useRef<HTMLInputElement>(null);
 
@@ -247,17 +311,16 @@ function AppContent() {
     [navigateTo]
   );
 
-  const pushToast = (
-    title: string,
-    description?: string,
-    tone: ToastMessage['tone'] = 'info'
-  ) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, title, description, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
-  };
+  const pushToast = useCallback(
+    (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev, { id, title, description, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    []
+  );
 
   const makeActivityEntry = (
     action: ActivityLog['action'],
@@ -273,8 +336,8 @@ function AppContent() {
   });
 
   const totalUsedBytes = useMemo(
-    () => calculateStorageBreakdown(files).totalBytes,
-    [files]
+    () => calculateStorageBreakdown(files, mediaAssets).totalBytes,
+    [files, mediaAssets]
   );
 
   const trashCount = useMemo(
@@ -353,6 +416,8 @@ function AppContent() {
         extension: ext,
         mimeType: raw.type || 'application/octet-stream',
         category,
+        kind: 'uploaded',
+        mediaAssetId: id,
         sizeBytes: raw.size,
         storagePath: `users/${user.uid}/files/${id}`,
         thumbnailUrl: isImage ? URL.createObjectURL(raw) : undefined,
@@ -364,6 +429,15 @@ function AppContent() {
         createdAt: now,
         updatedAt: now,
       });
+
+      if (raw.size <= 50 * 1024 * 1024) {
+        void saveMediaBlob(user.uid, id, raw, {
+          name: raw.name,
+          mimeType: raw.type || 'application/octet-stream',
+          sizeBytes: raw.size,
+        });
+      }
+
       projectedTotalBytes += raw.size;
     }
 
@@ -388,6 +462,132 @@ function AppContent() {
       );
     }
   };
+
+  const handleCreateDocument = (targetFolderId: string | null) => {
+    if (!isAuthenticated || !user.uid) return;
+    const latest = workspaceRef.current;
+    if (latest.uid !== user.uid) return;
+
+    const result = createDocumentInWorkspace(latest, user.uid, user.displayName, {
+      folderId: targetFolderId,
+      quotaBytes: user.quotaBytes,
+    });
+
+    if (!result.ok) {
+      pushToast('Unable to create document', result.error, 'error');
+      return;
+    }
+
+    const persisted = saveUserWorkspace(user.uid, result.nextState);
+    if (!persisted.ok) {
+      pushToast('Unable to create document', persisted.error, 'error');
+      return;
+    }
+
+    const hydrated = { uid: user.uid, ...result.nextState };
+    workspaceRef.current = hydrated;
+    setWorkspace(hydrated);
+    setCurrentFolderId(targetFolderId);
+    navigateTo(`/files/doc/${encodeURIComponent(result.document.id)}`);
+    pushToast('Document created', 'Ready to write and autosave.', 'success');
+  };
+
+  const handleOpenDocument = useCallback(
+    (documentId: string) => {
+      if (!user.uid) return;
+      const doc = workspaceRef.current.documents.find(
+        (d) => d.id === documentId && d.ownerId === user.uid && !d.isTrashed
+      );
+      if (!doc) {
+        pushToast('Document unavailable', 'This document could not be opened.', 'error');
+        return;
+      }
+      setCurrentFolderId(doc.folderId);
+      navigateTo(`/files/doc/${encodeURIComponent(doc.id)}`);
+    },
+    [user.uid, navigateTo, pushToast]
+  );
+
+  const handleOpenFileOrDocument = useCallback(
+    (file: FileItem) => {
+      if (file.ownerId !== user.uid) {
+        pushToast('Access denied', 'You do not own this file.', 'error');
+        return;
+      }
+      if (file.kind === 'document' && file.documentId) {
+        handleOpenDocument(file.documentId);
+        return;
+      }
+      setPreviewFile(file);
+    },
+    [user.uid, handleOpenDocument, pushToast]
+  );
+
+  const handleSaveDocument = useCallback(
+    (payload: {
+      id: string;
+      title: string;
+      subtitle: string;
+      folderId: string | null;
+      blocks: DocumentBlock[];
+      isFavorite?: boolean;
+    }): { ok: true; document: DocumentRecord } | { ok: false; error: string } => {
+      if (!isAuthenticated || !user.uid) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+      const latest = workspaceRef.current;
+      if (latest.uid !== user.uid) {
+        return { ok: false, error: 'Session mismatch. Please reload.' };
+      }
+
+      const result = updateDocumentInWorkspace(latest, user.uid, payload, user.quotaBytes);
+      if (!result.ok) {
+        return result;
+      }
+
+      const persisted = saveUserWorkspace(user.uid, result.nextState);
+      if (!persisted.ok) {
+        return { ok: false, error: persisted.error };
+      }
+
+      const hydrated = { uid: user.uid, ...result.nextState };
+      workspaceRef.current = hydrated;
+      setWorkspace(hydrated);
+
+      for (const orphanId of result.orphanedAssetIds) {
+        void deleteMediaBlob(user.uid, orphanId);
+      }
+
+      return { ok: true, document: result.document };
+    },
+    [isAuthenticated, user.uid, user.quotaBytes]
+  );
+
+  const handleRegisterMediaAsset = useCallback(
+    (asset: MediaAssetRecord): { ok: true } | { ok: false; error: string } => {
+      if (!isAuthenticated || !user.uid) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+      const latest = workspaceRef.current;
+      if (latest.uid !== user.uid) {
+        return { ok: false, error: 'Session mismatch. Please reload.' };
+      }
+
+      const result = registerDocumentMediaAsset(latest, user.uid, asset, user.quotaBytes);
+      if (!result.ok) return result;
+
+      const persisted = saveUserWorkspace(user.uid, result.nextState);
+      if (!persisted.ok) {
+        return { ok: false, error: persisted.error };
+      }
+
+      const hydrated = { uid: user.uid, ...result.nextState };
+      workspaceRef.current = hydrated;
+      setWorkspace(hydrated);
+      return { ok: true };
+    },
+    [isAuthenticated, user.uid, user.quotaBytes]
+  );
 
   const handleCreateFolder = (name: string, parentId: string | null) => {
     if (!isAuthenticated || !user.uid) return;
@@ -459,13 +659,40 @@ function AppContent() {
   };
 
   const handleToggleFileFavorite = (fileId: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      files: prev.files.map((f) => (f.id === fileId ? { ...f, isFavorite: !f.isFavorite } : f)),
-    }));
+    setWorkspace((prev) => {
+      const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
+      if (!target) return prev;
+      const nextFav = !target.isFavorite;
+      return {
+        ...prev,
+        files: prev.files.map((f) => (f.id === fileId ? { ...f, isFavorite: nextFav } : f)),
+        documents: target.documentId
+          ? prev.documents.map((d) =>
+              d.id === target.documentId ? { ...d, isFavorite: nextFav } : d
+            )
+          : prev.documents,
+      };
+    });
     setPreviewFile((prev) =>
       prev && prev.id === fileId ? { ...prev, isFavorite: !prev.isFavorite } : prev
     );
+  };
+
+  const handleToggleDocumentFavorite = (documentId: string) => {
+    setWorkspace((prev) => {
+      const target = prev.documents.find((d) => d.id === documentId && d.ownerId === user.uid);
+      if (!target) return prev;
+      const nextFav = !target.isFavorite;
+      return {
+        ...prev,
+        documents: prev.documents.map((d) =>
+          d.id === documentId ? { ...d, isFavorite: nextFav } : d
+        ),
+        files: prev.files.map((f) =>
+          f.documentId === documentId ? { ...f, isFavorite: nextFav } : f
+        ),
+      };
+    });
   };
 
   const handleToggleFolderFavorite = (folderId: string) => {
@@ -485,32 +712,99 @@ function AppContent() {
   };
 
   const handleRenameFile = (fileId: string, newName: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      files: prev.files.map((f) =>
-        f.id === fileId ? { ...f, name: newName, updatedAt: new Date().toISOString() } : f
-      ),
-    }));
-    pushToast('File renamed', `Updated name to "${newName}".`, 'success');
+    const now = new Date().toISOString();
+    setWorkspace((prev) => {
+      const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
+      if (!target) return prev;
+
+      let nextDocuments = prev.documents;
+      let nextDocSize = target.sizeBytes;
+      if (target.kind === 'document' && target.documentId) {
+        nextDocuments = prev.documents.map((d) => {
+          if (d.id !== target.documentId) return d;
+          const updated = { ...d, title: newName, updatedAt: now };
+          nextDocSize = computeDocumentByteSize(updated);
+          return updated;
+        });
+      }
+
+      return {
+        ...prev,
+        documents: nextDocuments,
+        files: prev.files.map((f) =>
+          f.id === fileId
+            ? { ...f, name: newName, sizeBytes: nextDocSize, updatedAt: now }
+            : f
+        ),
+      };
+    });
+    pushToast('Renamed', `Updated name to "${newName}".`, 'success');
   };
 
   const requestTrashFile = (file: FileItem) => {
+    if (file.ownerId !== user.uid) {
+      pushToast('Access denied', 'You do not own this file.', 'error');
+      return;
+    }
     setConfirmState({
       open: true,
-      title: 'Move file to Recycle Bin?',
-      message: `"${file.name}" will be moved to the Recycle Bin. It will still count toward your storage quota until permanently deleted.`,
+      title: `Move ${file.kind === 'document' ? 'document' : 'file'} to Recycle Bin?`,
+      message: `"${file.name}" will be moved to the Recycle Bin. You can restore it anytime, and it continues counting toward your quota until permanently deleted.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry('moved_to_bin', file.name, 'file');
+        const logEntry = makeActivityEntry(
+          'moved_to_bin',
+          file.name,
+          file.kind === 'document' ? 'document' : 'file'
+        );
         setWorkspace((prev) => ({
           ...prev,
           files: prev.files.map((f) =>
             f.id === file.id ? { ...f, isTrashed: true, trashedAt: now } : f
           ),
+          documents: file.documentId
+            ? prev.documents.map((d) =>
+                d.id === file.documentId ? { ...d, isTrashed: true, trashedAt: now } : d
+              )
+            : prev.documents,
           activityLogs: [logEntry, ...prev.activityLogs],
         }));
         pushToast('Moved to Recycle Bin', file.name, 'info');
+      },
+    });
+  };
+
+  const handleTrashDocumentById = (documentId: string) => {
+    const linkedFile = filesRef.current.find(
+      (f) => f.documentId === documentId && f.ownerId === user.uid
+    );
+    const doc = workspaceRef.current.documents.find(
+      (d) => d.id === documentId && d.ownerId === user.uid
+    );
+    if (!doc) return;
+    setConfirmState({
+      open: true,
+      title: 'Move document to Recycle Bin?',
+      message: `"${doc.title}" will be moved to the Recycle Bin. You can restore it later from Recycle Bin.`,
+      confirmLabel: 'Move to Bin',
+      onConfirm: () => {
+        const now = new Date().toISOString();
+        const logEntry = makeActivityEntry('moved_to_bin', doc.title, 'document');
+        setWorkspace((prev) => ({
+          ...prev,
+          files: linkedFile
+            ? prev.files.map((f) =>
+                f.id === linkedFile.id ? { ...f, isTrashed: true, trashedAt: now } : f
+              )
+            : prev.files,
+          documents: prev.documents.map((d) =>
+            d.id === documentId ? { ...d, isTrashed: true, trashedAt: now } : d
+          ),
+          activityLogs: [logEntry, ...prev.activityLogs],
+        }));
+        navigateTo('/files');
+        pushToast('Document moved to Recycle Bin', doc.title, 'info');
       },
     });
   };
@@ -577,19 +871,21 @@ function AppContent() {
   };
 
   const handleRestoreFile = (fileId: string) => {
-    const target = files.find((f) => f.id === fileId);
+    const target = files.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (!target) return;
     setWorkspace((prev) => ({
       ...prev,
       files: prev.files.map((f) =>
         f.id === fileId ? { ...f, isTrashed: false, trashedAt: null } : f
       ),
-      activityLogs: target
-        ? [makeActivityEntry('restored', target.name, 'file'), ...prev.activityLogs]
-        : prev.activityLogs,
+      documents: target.documentId
+        ? prev.documents.map((d) =>
+            d.id === target.documentId ? { ...d, isTrashed: false, trashedAt: null } : d
+          )
+        : prev.documents,
+      activityLogs: [makeActivityEntry('restored', target.name, 'file'), ...prev.activityLogs],
     }));
-    if (target) {
-      pushToast('File restored', target.name, 'success');
-    }
+    pushToast('Restored', target.name, 'success');
   };
 
   const handleRestoreNote = (noteId: string) => {
@@ -620,13 +916,33 @@ function AppContent() {
       confirmLabel: 'Delete Forever',
       onConfirm: () => {
         if (kind === 'file') {
-          const target = filesRef.current.find((f) => f.id === id);
-          if (target) revokeFileObjectUrls([target]);
+          const result = bulkDeleteFilesPermanentlyInWorkspace(
+            workspaceRef.current,
+            user.uid,
+            user.displayName,
+            [id]
+          );
+          if (!result.ok && result.deletedFiles.length === 0) {
+            pushToast('Delete failed', result.error || 'Unauthorized item.', 'error');
+            return;
+          }
+          revokeFileObjectUrls(result.deletedFiles);
+          const hydrated = { uid: user.uid, ...result.nextState };
+          workspaceRef.current = hydrated;
+          setWorkspace(hydrated);
+
+          for (const deleted of result.deletedFiles) {
+            void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
+          }
+          for (const orphanId of result.orphanedAssetIds) {
+            void deleteMediaBlob(user.uid, orphanId);
+          }
+          pushToast('Permanently deleted', name, 'info');
+          return;
         }
         setWorkspace((prev) => ({
           ...prev,
           folders: kind === 'folder' ? prev.folders.filter((f) => f.id !== id) : prev.folders,
-          files: kind === 'file' ? prev.files.filter((f) => f.id !== id) : prev.files,
           notes: kind === 'note' ? prev.notes.filter((n) => n.id !== id) : prev.notes,
         }));
         pushToast('Permanently deleted', name, 'info');
@@ -641,14 +957,269 @@ function AppContent() {
       message: 'All items currently in the Recycle Bin will be permanently deleted and their storage freed.',
       confirmLabel: 'Empty Bin',
       onConfirm: () => {
-        revokeFileObjectUrls(filesRef.current.filter((f) => f.isTrashed));
-        setWorkspace((prev) => ({
-          ...prev,
-          folders: prev.folders.filter((f) => !f.isTrashed),
-          files: prev.files.filter((f) => !f.isTrashed),
-          notes: prev.notes.filter((n) => !n.isTrashed),
-        }));
+        const trashedFiles = filesRef.current.filter((f) => f.isTrashed && f.ownerId === user.uid);
+        const trashedDocIds = new Set(
+          trashedFiles.map((f) => f.documentId).filter((d): d is string => Boolean(d))
+        );
+        revokeFileObjectUrls(trashedFiles);
+
+        setWorkspace((prev) => {
+          const preliminary: WorkspaceState = {
+            ...prev,
+            folders: prev.folders.filter((f) => !f.isTrashed),
+            files: prev.files.filter((f) => !f.isTrashed),
+            documents: prev.documents.filter((d) => !d.isTrashed && !trashedDocIds.has(d.id)),
+            notes: prev.notes.filter((n) => !n.isTrashed),
+          };
+          const orphanedIds = collectOrphanedMediaAssetIds(preliminary);
+          const orphanedSet = new Set(orphanedIds);
+          for (const file of trashedFiles) {
+            void deleteMediaBlob(user.uid, file.mediaAssetId || file.id);
+          }
+          for (const orphanId of orphanedIds) {
+            void deleteMediaBlob(user.uid, orphanId);
+          }
+          return {
+            ...prev,
+            ...preliminary,
+            mediaAssets: prev.mediaAssets.filter((a) => !orphanedSet.has(a.id)),
+          };
+        });
         pushToast('Recycle Bin emptied', undefined, 'success');
+      },
+    });
+  };
+
+  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const downloadSingleAuthorizedFile = async (
+    file: FileItem
+  ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    if (!user.uid || file.ownerId !== user.uid || file.isTrashed) {
+      return { ok: false, reason: 'Unauthorized or missing file.' };
+    }
+
+    if (file.kind === 'document' && file.documentId) {
+      const doc = workspaceRef.current.documents.find(
+        (d) => d.id === file.documentId && d.ownerId === user.uid
+      );
+      if (!doc) {
+        return { ok: false, reason: `Document data missing for "${file.name}".` };
+      }
+      const md = exportDocumentAsMarkdown(doc);
+      const safeName = `${doc.title.replace(/[^a-z0-9-_ ]/gi, '').trim() || 'document'}.md`;
+      triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), safeName);
+      return { ok: true };
+    }
+
+    const storedBlob = await loadMediaBlob(user.uid, file.mediaAssetId || file.id);
+    if (storedBlob) {
+      triggerBlobDownload(storedBlob, file.name);
+      return { ok: true };
+    }
+
+    if (file.thumbnailUrl && file.thumbnailUrl.startsWith('blob:')) {
+      try {
+        const res = await fetch(file.thumbnailUrl);
+        if (res.ok) {
+          const blob = await res.blob();
+          triggerBlobDownload(blob, file.name);
+          return { ok: true };
+        }
+      } catch {
+        // Fall through to unavailable error
+      }
+    }
+
+    return {
+      ok: false,
+      reason: `Binary data for "${file.name}" is not stored in this browser session.`,
+    };
+  };
+
+  const handleDownloadSingleFile = async (file: FileItem) => {
+    const res = await downloadSingleAuthorizedFile(file);
+    if (res.ok) {
+      pushToast('Download started', file.name, 'success');
+    } else {
+      pushToast('Download failed', res.reason, 'error');
+    }
+  };
+
+  const handleBulkDownloadFiles = async (fileIds: string[]) => {
+    const uniqueIds = Array.from(new Set(fileIds));
+    if (uniqueIds.length === 0) return;
+
+    let succeeded = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < uniqueIds.length; i += 1) {
+      const target = filesRef.current.find((f) => f.id === uniqueIds[i]);
+      if (!target || target.ownerId !== user.uid || target.isTrashed) {
+        errors.push('Unauthorized or missing file');
+        continue;
+      }
+      const res = await downloadSingleAuthorizedFile(target);
+      if (res.ok) {
+        succeeded += 1;
+      } else {
+        errors.push(res.reason);
+      }
+      if (uniqueIds.length > 1 && i < uniqueIds.length - 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+    }
+
+    if (succeeded > 0 && errors.length === 0) {
+      pushToast(
+        `Downloaded ${succeeded} ${succeeded === 1 ? 'file' : 'files'}`,
+        undefined,
+        'success'
+      );
+    } else if (succeeded > 0) {
+      pushToast(
+        `Downloaded ${succeeded} of ${uniqueIds.length} files`,
+        errors[0],
+        'warning'
+      );
+    } else {
+      pushToast('Download failed', errors[0] || 'No files could be downloaded.', 'error');
+    }
+  };
+
+  const handleBulkMoveFiles = (fileIds: string[]) => {
+    if (fileIds.length === 0) return;
+    setMoveTargetFileIds(fileIds);
+  };
+
+  const confirmBulkMoveFiles = (destinationFolderId: string | null) => {
+    if (!moveTargetFileIds || moveTargetFileIds.length === 0) return;
+    const result = bulkMoveFilesInWorkspace(
+      workspaceRef.current,
+      user.uid,
+      user.displayName,
+      moveTargetFileIds,
+      destinationFolderId
+    );
+    setMoveTargetFileIds(null);
+
+    if (result.movedCount === 0) {
+      pushToast('Move failed', result.error || 'Could not move selected items.', 'error');
+      return;
+    }
+
+    const hydrated = { uid: user.uid, ...result.nextState };
+    workspaceRef.current = hydrated;
+    setWorkspace(hydrated);
+
+    if (result.rejectedCount > 0) {
+      pushToast(
+        `Moved ${result.movedCount} items`,
+        `${result.rejectedCount} unauthorized or invalid items were skipped.`,
+        'warning'
+      );
+    } else {
+      pushToast(
+        `Moved ${result.movedCount} ${result.movedCount === 1 ? 'item' : 'items'}`,
+        undefined,
+        'success'
+      );
+    }
+  };
+
+  const handleBulkTrashFiles = (fileIds: string[]) => {
+    if (fileIds.length === 0) return;
+    const count = fileIds.length;
+    setConfirmState({
+      open: true,
+      title: `Move ${count} ${count === 1 ? 'item' : 'items'} to Recycle Bin?`,
+      message: `${count} selected ${count === 1 ? 'item' : 'items'} will be moved to the Recycle Bin. You can restore them later; storage remains counted until permanently deleted.`,
+      confirmLabel: 'Move to Bin',
+      onConfirm: () => {
+        const result = bulkTrashFilesInWorkspace(
+          workspaceRef.current,
+          user.uid,
+          user.displayName,
+          fileIds
+        );
+        if (result.trashedCount === 0) {
+          pushToast('Action failed', result.error || 'No authorized items selected.', 'error');
+          return;
+        }
+        const hydrated = { uid: user.uid, ...result.nextState };
+        workspaceRef.current = hydrated;
+        setWorkspace(hydrated);
+
+        if (result.rejectedCount > 0) {
+          pushToast(
+            `Moved ${result.trashedCount} items to Recycle Bin`,
+            `${result.rejectedCount} unauthorized items skipped.`,
+            'warning'
+          );
+        } else {
+          pushToast(
+            `Moved ${result.trashedCount} ${result.trashedCount === 1 ? 'item' : 'items'} to Recycle Bin`,
+            undefined,
+            'info'
+          );
+        }
+      },
+    });
+  };
+
+  const handleBulkDeleteFilesForever = (fileIds: string[]) => {
+    if (fileIds.length === 0) return;
+    const count = fileIds.length;
+    setConfirmState({
+      open: true,
+      title: `Permanently delete ${count} ${count === 1 ? 'item' : 'items'}?`,
+      message: `This will permanently delete ${count} selected ${count === 1 ? 'item' : 'items'} and immediately free their storage quota. This action cannot be undone.`,
+      confirmLabel: 'Delete Forever',
+      onConfirm: () => {
+        const result = bulkDeleteFilesPermanentlyInWorkspace(
+          workspaceRef.current,
+          user.uid,
+          user.displayName,
+          fileIds
+        );
+        if (result.deletedFiles.length === 0) {
+          pushToast('Delete failed', result.error || 'No authorized items selected.', 'error');
+          return;
+        }
+        revokeFileObjectUrls(result.deletedFiles);
+        const hydrated = { uid: user.uid, ...result.nextState };
+        workspaceRef.current = hydrated;
+        setWorkspace(hydrated);
+
+        for (const deleted of result.deletedFiles) {
+          void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
+        }
+        for (const orphanId of result.orphanedAssetIds) {
+          void deleteMediaBlob(user.uid, orphanId);
+        }
+
+        if (result.rejectedCount > 0) {
+          pushToast(
+            `Permanently deleted ${result.deletedFiles.length} items`,
+            `${result.rejectedCount} unauthorized items skipped.`,
+            'warning'
+          );
+        } else {
+          pushToast(
+            `Permanently deleted ${result.deletedFiles.length} ${result.deletedFiles.length === 1 ? 'item' : 'items'}`,
+            'Storage quota updated.',
+            'info'
+          );
+        }
       },
     });
   };
@@ -809,13 +1380,14 @@ function AppContent() {
             <DashboardView
               user={user}
               files={files}
+              mediaAssets={mediaAssets}
               folders={folders}
               notes={notes}
               shares={shares}
               activityLogs={activityLogs}
               searchQuery={searchQuery}
               onNavigate={handleSelectView}
-              onOpenFilePreview={setPreviewFile}
+              onOpenFilePreview={handleOpenFileOrDocument}
               onOpenNote={(noteId) => {
                 setSelectedNoteId(noteId);
                 handleSelectView('notes');
@@ -827,23 +1399,44 @@ function AppContent() {
             />
           )}
 
-          {activeView === 'files' && (
-            <FilesView
-              folders={folders}
-              files={files}
-              currentFolderId={currentFolderId}
-              onSelectFolder={setCurrentFolderId}
-              searchQuery={searchQuery}
-              onOpenFilePreview={setPreviewFile}
-              onToggleFileFavorite={handleToggleFileFavorite}
-              onToggleFolderFavorite={handleToggleFolderFavorite}
-              onTrashFile={requestTrashFile}
-              onTrashFolder={requestTrashFolder}
-              onRenameFile={handleRenameFile}
-              onCreateFolder={handleCreateFolder}
-              onUploadLocalFiles={handleUploadLocalFiles}
-            />
-          )}
+          {activeView === 'files' &&
+            (activeDocument ? (
+              <DocumentEditorView
+                uid={user.uid}
+                document={activeDocument}
+                folders={folders}
+                authorizedImages={authorizedImages}
+                onSaveDocument={handleSaveDocument}
+                onRegisterMediaAsset={handleRegisterMediaAsset}
+                onToggleFavorite={handleToggleDocumentFavorite}
+                onTrashDocument={handleTrashDocumentById}
+                onBack={() => navigateTo('/files')}
+              />
+            ) : (
+              <FilesView
+                folders={folders}
+                files={files}
+                documents={documents}
+                currentFolderId={currentFolderId}
+                onSelectFolder={setCurrentFolderId}
+                searchQuery={searchQuery}
+                onOpenFilePreview={setPreviewFile}
+                onOpenDocument={handleOpenDocument}
+                onCreateDocument={handleCreateDocument}
+                onToggleFileFavorite={handleToggleFileFavorite}
+                onToggleFolderFavorite={handleToggleFolderFavorite}
+                onTrashFile={requestTrashFile}
+                onTrashFolder={requestTrashFolder}
+                onRenameFile={handleRenameFile}
+                onCreateFolder={handleCreateFolder}
+                onUploadLocalFiles={handleUploadLocalFiles}
+                onBulkMoveFiles={handleBulkMoveFiles}
+                onBulkDownloadFiles={handleBulkDownloadFiles}
+                onBulkTrashFiles={handleBulkTrashFiles}
+                onBulkDeleteFilesForever={handleBulkDeleteFilesForever}
+                onDownloadSingleFile={handleDownloadSingleFile}
+              />
+            ))}
 
           {activeView === 'notes' && (
             <NotesView
@@ -860,6 +1453,7 @@ function AppContent() {
 
           {activeView === 'photos' && (
             <PhotosView
+              uid={user.uid}
               files={files}
               searchQuery={searchQuery}
               onToggleFavorite={handleToggleFileFavorite}
@@ -877,7 +1471,7 @@ function AppContent() {
                 setCurrentFolderId(folderId);
                 handleSelectView('files');
               }}
-              onOpenFile={setPreviewFile}
+              onOpenFile={handleOpenFileOrDocument}
               onOpenNote={(noteId) => {
                 setSelectedNoteId(noteId);
                 handleSelectView('notes');
@@ -978,17 +1572,25 @@ function AppContent() {
         </form>
       </Modal>
 
+      <FolderPickerModal
+        open={Boolean(moveTargetFileIds && moveTargetFileIds.length > 0)}
+        onClose={() => setMoveTargetFileIds(null)}
+        title={`Move ${moveTargetFileIds?.length ?? 0} ${(moveTargetFileIds?.length ?? 0) === 1 ? 'item' : 'items'}`}
+        description="Choose a destination folder inside your private StoreBet workspace."
+        confirmLabel="Move Here"
+        folders={folders}
+        initialFolderId={currentFolderId}
+        onConfirm={confirmBulkMoveFiles}
+      />
+
       <FilePreviewModal
+        uid={user.uid}
         file={previewFile}
         onClose={() => setPreviewFile(null)}
         onToggleFavorite={handleToggleFileFavorite}
         onTrashFile={requestTrashFile}
         onPreviewDownload={(file) => {
-          pushToast(
-            'Download requires Cloud Storage (Phase 3–4)',
-            `Preview metadata inspected for "${file.name}".`,
-            'info'
-          );
+          void handleDownloadSingleFile(file);
         }}
       />
 

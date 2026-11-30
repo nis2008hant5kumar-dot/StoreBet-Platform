@@ -49,6 +49,9 @@ export interface FileItem {
   extension: string;
   mimeType: string;
   category: FileCategory;
+  kind?: 'uploaded' | 'document';
+  documentId?: string;
+  mediaAssetId?: string;
   sizeBytes: number;
   storagePath: string;
   thumbnailUrl?: string;
@@ -61,6 +64,76 @@ export interface FileItem {
   trashedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DocumentLinkItem {
+  id: string;
+  title: string;
+  url: string;
+  description: string;
+  category: string;
+}
+
+export interface DocumentChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export type DocumentBlock =
+  | {
+      id: string;
+      type: 'rich-text';
+      html: string;
+    }
+  | {
+      id: string;
+      type: 'checklist';
+      items: DocumentChecklistItem[];
+    }
+  | {
+      id: string;
+      type: 'divider';
+    }
+  | {
+      id: string;
+      type: 'image';
+      assetId: string;
+      fileName: string;
+      caption: string;
+      alt: string;
+      widthPercent: number;
+      align: 'left' | 'center' | 'right';
+    }
+  | {
+      id: string;
+      type: 'links';
+      heading: string;
+      items: DocumentLinkItem[];
+    };
+
+export interface DocumentRecord {
+  id: string;
+  ownerId: string;
+  folderId: string | null;
+  title: string;
+  subtitle: string;
+  blocks: DocumentBlock[];
+  isFavorite: boolean;
+  isTrashed: boolean;
+  trashedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaAssetRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  createdAt: string;
 }
 
 export interface NoteItem {
@@ -82,7 +155,7 @@ export interface ShareRecord {
   ownerId: string;
   resourceId: string;
   resourceName: string;
-  resourceType: 'file' | 'folder' | 'note';
+  resourceType: 'file' | 'folder' | 'note' | 'document';
   permission: 'read' | 'edit';
   passwordProtected: boolean;
   expiresAt: string | null;
@@ -94,9 +167,20 @@ export interface ShareRecord {
 export interface ActivityLog {
   id: string;
   actorName: string;
-  action: 'uploaded' | 'created_folder' | 'edited_note' | 'shared' | 'favorited' | 'moved_to_bin' | 'restored';
+  action:
+    | 'uploaded'
+    | 'created_folder'
+    | 'created_document'
+    | 'edited_document'
+    | 'edited_note'
+    | 'shared'
+    | 'favorited'
+    | 'moved'
+    | 'moved_to_bin'
+    | 'restored'
+    | 'deleted_permanently';
   targetName: string;
-  targetType: 'file' | 'folder' | 'note' | 'share';
+  targetType: 'file' | 'folder' | 'note' | 'document' | 'share';
   timestamp: string;
 }
 

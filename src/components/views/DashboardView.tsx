@@ -14,6 +14,7 @@ import type {
   ActivityLog,
   FileItem,
   FolderItem,
+  MediaAssetRecord,
   NavView,
   NoteItem,
   ShareRecord,
@@ -30,6 +31,7 @@ import { FileIconBadge } from '../common/FileIconBadge';
 interface DashboardViewProps {
   user: UserProfile;
   files: FileItem[];
+  mediaAssets?: MediaAssetRecord[];
   folders: FolderItem[];
   notes: NoteItem[];
   shares: ShareRecord[];
@@ -47,16 +49,21 @@ interface DashboardViewProps {
 const ACTION_LABELS: Record<ActivityLog['action'], string> = {
   uploaded: 'Uploaded',
   created_folder: 'Created folder',
+  created_document: 'Created document',
+  edited_document: 'Edited document',
   edited_note: 'Edited note',
   shared: 'Shared',
   favorited: 'Starred',
+  moved: 'Moved',
   moved_to_bin: 'Moved to bin',
   restored: 'Restored',
+  deleted_permanently: 'Deleted permanently',
 };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   files,
+  mediaAssets = [],
   folders,
   notes,
   shares,
@@ -93,7 +100,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .slice(0, 3);
 
   const favoriteFiles = activeFiles.filter((f) => f.isFavorite);
-  const { trashedBytes, totalBytes, categories } = calculateStorageBreakdown(files);
+  const { trashedBytes, totalBytes, categories } = calculateStorageBreakdown(
+    files,
+    mediaAssets
+  );
   const usedPercent =
     user.quotaBytes > 0 ? Math.min(100, (totalBytes / user.quotaBytes) * 100) : 0;
   const remainingBytes = Math.max(0, user.quotaBytes - totalBytes);
@@ -260,13 +270,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onClick={() => onOpenFilePreview(file)}
                     className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
                   >
-                    <FileIconBadge category={file.category} size="sm" />
+                    <FileIconBadge category={file.category} kind={file.kind} size="sm" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                         {file.name}
                       </p>
                       <p className="mt-0.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        {getCategoryLabel(file.category)} · {formatBytes(file.sizeBytes)} ·{' '}
+                        {getCategoryLabel(file.category, file.kind)} · {formatBytes(file.sizeBytes)} ·{' '}
                         {formatRelativeTime(file.updatedAt)}
                       </p>
                     </div>

@@ -1,4 +1,4 @@
-import type { FileCategory, FileItem } from '../types/storebet';
+import type { FileCategory, FileItem, MediaAssetRecord } from '../types/storebet';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -32,7 +32,10 @@ export function formatRelativeTime(isoString: string): string {
   return formatShortDate(isoString);
 }
 
-export function getCategoryLabel(category: FileCategory): string {
+export function getCategoryLabel(category: FileCategory, kind?: FileItem['kind']): string {
+  if (kind === 'document') {
+    return 'StoreBet Doc';
+  }
   switch (category) {
     case 'document':
       return 'Document';
@@ -56,11 +59,14 @@ export interface CategoryUsage {
   count: number;
 }
 
-function safeFileSize(file: FileItem): number {
-  return Number.isFinite(file.sizeBytes) && file.sizeBytes > 0 ? file.sizeBytes : 0;
+function safeSize(sizeBytes: number): number {
+  return Number.isFinite(sizeBytes) && sizeBytes > 0 ? sizeBytes : 0;
 }
 
-export function calculateStorageBreakdown(files: FileItem[]): {
+export function calculateStorageBreakdown(
+  files: FileItem[],
+  mediaAssets: MediaAssetRecord[] = []
+): {
   activeBytes: number;
   trashedBytes: number;
   totalBytes: number;
@@ -68,6 +74,21 @@ export function calculateStorageBreakdown(files: FileItem[]): {
 } {
   const activeFiles = files.filter((f) => !f.isTrashed);
   const trashedFiles = files.filter((f) => f.isTrashed);
+  const fileMediaAssetIds = new Set(
+    files.map((f) => f.mediaAssetId).filter((id): id is string => Boolean(id))
+  );
+
+  // Deduplicate inline document media assets so referencing an image never double-counts it
+  const seenAssetIds = new Set<string>();
+  const standaloneMediaAssets: MediaAssetRecord[] = [];
+  for (const asset of mediaAssets) {
+    if (seenAssetIds.has(asset.id)) continue;
+    seenAssetIds.add(asset.id);
+    if (!fileMediaAssetIds.has(asset.id)) {
+      standaloneMediaAssets.push(asset);
+    }
+  }
+
   const totals: Record<string, { bytes: number; count: number }> = {
     Documents: { bytes: 0, count: 0 },
     Photos: { bytes: 0, count: 0 },
@@ -76,7 +97,7 @@ export function calculateStorageBreakdown(files: FileItem[]): {
   };
 
   for (const file of activeFiles) {
-    const size = safeFileSize(file);
+    const size = safeSize(file.sizeBytes);
     if (file.category === 'document' || file.category === 'code') {
       totals.Documents.bytes += size;
       totals.Documents.count += 1;
@@ -92,8 +113,19 @@ export function calculateStorageBreakdown(files: FileItem[]): {
     }
   }
 
-  const activeBytes = activeFiles.reduce((acc, f) => acc + safeFileSize(f), 0);
-  const trashedBytes = trashedFiles.reduce((acc, f) => acc + safeFileSize(f), 0);
+  for (const asset of standaloneMediaAssets) {
+    const size = safeSize(asset.sizeBytes);
+    totals.Photos.bytes += size;
+    totals.Photos.count += 1;
+  }
+
+  const standaloneMediaBytes = standaloneMediaAssets.reduce(
+    (acc, asset) => acc + safeSize(asset.sizeBytes),
+    0
+  );
+  const activeBytes =
+    activeFiles.reduce((acc, f) => acc + safeSize(f.sizeBytes), 0) + standaloneMediaBytes;
+  const trashedBytes = trashedFiles.reduce((acc, f) => acc + safeSize(f.sizeBytes), 0);
   const totalBytes = activeBytes + trashedBytes;
 
   return {

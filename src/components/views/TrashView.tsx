@@ -119,13 +119,13 @@ export const TrashView: React.FC<TrashViewProps> = ({
               className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5"
             >
               <div className="flex min-w-0 items-center gap-3.5">
-                <FileIconBadge category={file.category} />
+                <FileIconBadge category={file.category} kind={file.kind} />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                     {file.name}
                   </p>
                   <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                    File · {formatBytes(file.sizeBytes)} · Deleted{' '}
+                    {file.kind === 'document' ? 'StoreBet Doc' : 'File'} · {formatBytes(file.sizeBytes)} · Deleted{' '}
                     {file.trashedAt ? formatShortDate(file.trashedAt) : 'recently'}
                   </p>
                 </div>

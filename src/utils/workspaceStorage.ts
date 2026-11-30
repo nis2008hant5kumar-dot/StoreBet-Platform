@@ -1,10 +1,14 @@
 import type {
   ActivityLog,
+  DocumentBlock,
+  DocumentRecord,
   FileItem,
   FolderItem,
+  MediaAssetRecord,
   NoteItem,
   ShareRecord,
 } from '../types/storebet';
+import { sanitizeRichHtml, sanitizeWebUrl } from './sanitize';
 
 export const DEFAULT_PLAN_LABEL = 'Personal Vault';
 export const DEFAULT_QUOTA_BYTES = 15 * 1024 * 1024 * 1024; // 15 GB
@@ -14,6 +18,8 @@ const WORKSPACE_STORAGE_PREFIX = 'storebet:workspace:v1:';
 export interface WorkspaceState {
   folders: FolderItem[];
   files: FileItem[];
+  documents: DocumentRecord[];
+  mediaAssets: MediaAssetRecord[];
   notes: NoteItem[];
   shares: ShareRecord[];
   activityLogs: ActivityLog[];
@@ -23,6 +29,8 @@ export function createEmptyWorkspace(): WorkspaceState {
   return {
     folders: [],
     files: [],
+    documents: [],
+    mediaAssets: [],
     notes: [],
     shares: [],
     activityLogs: [],
@@ -40,7 +48,6 @@ function isRecordOwnedBy(item: unknown, uid: string): boolean {
 }
 
 function sanitizeLoadedFile(file: FileItem): FileItem {
-  // Object URLs (blob:...) created in a previous browser session are invalid after reload.
   const hasStaleBlobUrl =
     typeof file.thumbnailUrl === 'string' && file.thumbnailUrl.startsWith('blob:');
 
@@ -51,6 +58,90 @@ function sanitizeLoadedFile(file: FileItem): FileItem {
         ? file.sizeBytes
         : 0,
     thumbnailUrl: hasStaleBlobUrl ? undefined : file.thumbnailUrl,
+  };
+}
+
+export function sanitizeDocumentBlocks(blocks: DocumentBlock[]): DocumentBlock[] {
+  if (!Array.isArray(blocks)) return [];
+  const cleanBlocks: DocumentBlock[] = [];
+
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || typeof block.id !== 'string') continue;
+
+    if (block.type === 'rich-text') {
+      cleanBlocks.push({
+        id: block.id,
+        type: 'rich-text',
+        html: sanitizeRichHtml(typeof block.html === 'string' ? block.html : ''),
+      });
+    } else if (block.type === 'divider') {
+      cleanBlocks.push({ id: block.id, type: 'divider' });
+    } else if (block.type === 'checklist') {
+      const items = Array.isArray(block.items)
+        ? block.items
+            .filter((i) => i && typeof i.id === 'string')
+            .map((i) => ({
+              id: i.id,
+              text: typeof i.text === 'string' ? i.text : '',
+              checked: Boolean(i.checked),
+            }))
+        : [];
+      cleanBlocks.push({ id: block.id, type: 'checklist', items });
+    } else if (block.type === 'image') {
+      if (typeof block.assetId !== 'string' || !block.assetId) continue;
+      const width =
+        typeof block.widthPercent === 'number' && Number.isFinite(block.widthPercent)
+          ? Math.min(100, Math.max(25, Math.round(block.widthPercent)))
+          : 100;
+      const align =
+        block.align === 'left' || block.align === 'center' || block.align === 'right'
+          ? block.align
+          : 'center';
+      cleanBlocks.push({
+        id: block.id,
+        type: 'image',
+        assetId: block.assetId,
+        fileName: typeof block.fileName === 'string' ? block.fileName : 'Image',
+        caption: typeof block.caption === 'string' ? block.caption : '',
+        alt: typeof block.alt === 'string' ? block.alt : '',
+        widthPercent: width,
+        align,
+      });
+    } else if (block.type === 'links') {
+      const items = Array.isArray(block.items)
+        ? block.items
+            .map((item) => {
+              if (!item || typeof item.id !== 'string') return null;
+              const safeUrl = sanitizeWebUrl(item.url);
+              if (!safeUrl) return null;
+              return {
+                id: item.id,
+                title: typeof item.title === 'string' ? item.title : safeUrl,
+                url: safeUrl,
+                description: typeof item.description === 'string' ? item.description : '',
+                category: typeof item.category === 'string' ? item.category : '',
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => x !== null)
+        : [];
+      cleanBlocks.push({
+        id: block.id,
+        type: 'links',
+        heading: typeof block.heading === 'string' ? block.heading : 'Useful Resources',
+        items,
+      });
+    }
+  }
+
+  return cleanBlocks;
+}
+
+function sanitizeLoadedDocument(doc: DocumentRecord): DocumentRecord {
+  return {
+    ...doc,
+    title: typeof doc.title === 'string' ? doc.title : 'Untitled Document',
+    subtitle: typeof doc.subtitle === 'string' ? doc.subtitle : '',
+    blocks: sanitizeDocumentBlocks(doc.blocks),
   };
 }
 
@@ -80,6 +171,16 @@ export function loadUserWorkspace(uid: string): WorkspaceState {
           .map(sanitizeLoadedFile)
       : [];
 
+    const documents = Array.isArray(parsed.documents)
+      ? parsed.documents
+          .filter((item): item is DocumentRecord => isRecordOwnedBy(item, uid))
+          .map(sanitizeLoadedDocument)
+      : [];
+
+    const mediaAssets = Array.isArray(parsed.mediaAssets)
+      ? parsed.mediaAssets.filter((item): item is MediaAssetRecord => isRecordOwnedBy(item, uid))
+      : [];
+
     const notes = Array.isArray(parsed.notes)
       ? parsed.notes.filter((item): item is NoteItem => isRecordOwnedBy(item, uid))
       : [];
@@ -98,14 +199,22 @@ export function loadUserWorkspace(uid: string): WorkspaceState {
         )
       : [];
 
-    return { folders, files, notes, shares, activityLogs };
+    return { folders, files, documents, mediaAssets, notes, shares, activityLogs };
   } catch {
     return createEmptyWorkspace();
   }
 }
 
-export function saveUserWorkspace(uid: string, state: WorkspaceState): void {
-  if (!uid || typeof window === 'undefined') return;
+export function saveUserWorkspace(
+  uid: string,
+  state: WorkspaceState
+): { ok: true } | { ok: false; error: string } {
+  if (!uid) {
+    return { ok: false, error: 'Authentication required to save workspace data.' };
+  }
+  if (typeof window === 'undefined') {
+    return { ok: true };
+  }
 
   try {
     const sanitized: WorkspaceState = {
@@ -119,14 +228,25 @@ export function saveUserWorkspace(uid: string, state: WorkspaceState): void {
               ? undefined
               : file.thumbnailUrl,
         })),
+      documents: state.documents
+        .filter((item) => item.ownerId === uid)
+        .map(sanitizeLoadedDocument),
+      mediaAssets: state.mediaAssets.filter((item) => item.ownerId === uid),
       notes: state.notes.filter((item) => item.ownerId === uid),
       shares: state.shares.filter((item) => item.ownerId === uid),
       activityLogs: state.activityLogs.slice(0, 100),
     };
 
     window.localStorage.setItem(getWorkspaceStorageKey(uid), JSON.stringify(sanitized));
-  } catch {
-    // Ignore storage quota or private-browsing write errors gracefully
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Browser storage quota exceeded while saving workspace.',
+    };
   }
 }
 

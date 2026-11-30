@@ -1,24 +1,40 @@
 import React from 'react';
 import {
   FileText,
+  FilePenLine,
   Image as ImageIcon,
   Film,
   Music,
   Archive,
   FileCode2,
 } from 'lucide-react';
-import type { FileCategory } from '../../types/storebet';
+import type { FileCategory, FileItem } from '../../types/storebet';
 
 interface FileIconBadgeProps {
   category: FileCategory;
+  kind?: FileItem['kind'];
   size?: 'sm' | 'md' | 'lg';
 }
 
-export const FileIconBadge: React.FC<FileIconBadgeProps> = ({ category, size = 'md' }) => {
+export const FileIconBadge: React.FC<FileIconBadgeProps> = ({
+  category,
+  kind,
+  size = 'md',
+}) => {
   const boxSize =
     size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-11 w-11' : 'h-9 w-9';
   const iconSize =
     size === 'sm' ? 'h-4 w-4' : size === 'lg' ? 'h-5 w-5' : 'h-4 w-4';
+
+  if (kind === 'document') {
+    return (
+      <div
+        className={`flex shrink-0 items-center justify-center rounded-lg ${boxSize} bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400`}
+      >
+        <FilePenLine className={iconSize} aria-hidden="true" />
+      </div>
+    );
+  }
 
   const styleMap: Record<FileCategory, { bg: string; icon: React.ReactNode }> = {
     document: {

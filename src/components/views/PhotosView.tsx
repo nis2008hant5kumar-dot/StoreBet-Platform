@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import type { FileItem } from '../../types/storebet';
 import { formatBytes, formatShortDate } from '../../utils/formatters';
+import { loadMediaBlob } from '../../utils/mediaStore';
 
 interface PhotosViewProps {
+  uid: string;
   files: FileItem[];
   searchQuery: string;
   onToggleFavorite: (fileId: string) => void;
@@ -20,6 +22,7 @@ interface PhotosViewProps {
 }
 
 export const PhotosView: React.FC<PhotosViewProps> = ({
+  uid,
   files,
   searchQuery,
   onToggleFavorite,
@@ -27,15 +30,20 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
 }) => {
   const [selectedAlbum, setSelectedAlbum] = useState<string>('all');
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const [persistedUrls, setPersistedUrls] = useState<Record<string, string>>({});
 
   const query = searchQuery.trim().toLowerCase();
-  const photos = files.filter(
-    (f) =>
-      !f.isTrashed &&
-      f.category === 'image' &&
-      (!query ||
-        f.name.toLowerCase().includes(query) ||
-        (f.album && f.album.toLowerCase().includes(query)))
+  const photos = useMemo(
+    () =>
+      files.filter(
+        (f) =>
+          !f.isTrashed &&
+          f.category === 'image' &&
+          (!query ||
+            f.name.toLowerCase().includes(query) ||
+            (f.album && f.album.toLowerCase().includes(query)))
+      ),
+    [files, query]
   );
 
   const albums = Array.from(
@@ -48,6 +56,40 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
 
   const activeIndex = filteredPhotos.findIndex((p) => p.id === lightboxId);
   const activePhoto = activeIndex >= 0 ? filteredPhotos[activeIndex] : null;
+
+  useEffect(() => {
+    let active = true;
+    const createdUrls: string[] = [];
+
+    const hydrate = async () => {
+      if (!uid) return;
+      const missing = photos.filter((p) => !p.thumbnailUrl);
+      if (missing.length === 0) return;
+
+      const entries: Record<string, string> = {};
+      for (const item of missing) {
+        const blob = await loadMediaBlob(uid, item.mediaAssetId || item.id);
+        if (!active) break;
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          createdUrls.push(url);
+          entries[item.id] = url;
+        }
+      }
+      if (active && Object.keys(entries).length > 0) {
+        setPersistedUrls((prev) => ({ ...prev, ...entries }));
+      }
+    };
+
+    void hydrate();
+
+    return () => {
+      active = false;
+      for (const url of createdUrls) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [uid, photos]);
 
   useEffect(() => {
     if (!activePhoto) return;
@@ -133,9 +175,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
               className="group overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="relative aspect-4/3 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                {photo.thumbnailUrl ? (
+                {photo.thumbnailUrl || persistedUrls[photo.id] ? (
                   <img
-                    src={photo.thumbnailUrl}
+                    src={photo.thumbnailUrl || persistedUrls[photo.id]}
                     alt={photo.name}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
@@ -242,9 +284,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
               </button>
             )}
 
-            {activePhoto.thumbnailUrl ? (
+            {activePhoto.thumbnailUrl || persistedUrls[activePhoto.id] ? (
               <img
-                src={activePhoto.thumbnailUrl}
+                src={activePhoto.thumbnailUrl || persistedUrls[activePhoto.id]}
                 alt={activePhoto.name}
                 referrerPolicy="no-referrer"
                 className="max-h-[78vh] max-w-full rounded-lg object-contain shadow-2xl"
