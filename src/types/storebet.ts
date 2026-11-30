@@ -15,6 +15,55 @@ export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'list' | 'grid';
 export type ThemePreference = 'light' | 'dark' | 'system';
 
+export type UserCategoryOption =
+  | 'Student'
+  | 'Teacher / Educator'
+  | 'Working Professional'
+  | 'Software Developer / Engineer'
+  | 'Freelancer'
+  | 'Business Owner / Entrepreneur'
+  | 'Researcher'
+  | 'Other'
+  | 'Prefer not to say';
+
+export type OccupationOption =
+  | 'Software Engineering'
+  | 'Web Development'
+  | 'Mobile App Development'
+  | 'Data Science / AI'
+  | 'Cybersecurity'
+  | 'Design / Creative Work'
+  | 'Education / Teaching'
+  | 'Research'
+  | 'Business / Management'
+  | 'Student / Learning'
+  | 'Other'
+  | 'Prefer not to say';
+
+export type PrimaryUseOption =
+  | 'Personal file storage'
+  | 'Study notes and learning materials'
+  | 'Work documents'
+  | 'Photos and media'
+  | 'Project resources'
+  | 'Sharing files'
+  | 'Other';
+
+export interface AccountOnboardingProfile {
+  ownerId: string;
+  onboardingCompleted: boolean;
+  completedAt: string | null;
+  fullName: string;
+  dateOfBirth: string | null;
+  hasCustomAvatar: boolean;
+  userCategory: UserCategoryOption | null;
+  occupation: OccupationOption | null;
+  occupationCustom: string;
+  primaryUses: PrimaryUseOption[];
+  primaryUseCustom: string;
+  updatedAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -26,6 +75,7 @@ export interface UserProfile {
   createdAt?: string;
   lastSignInAt?: string;
   providerLabel?: string;
+  onboardingProfile?: AccountOnboardingProfile | null;
 }
 
 export interface FolderItem {

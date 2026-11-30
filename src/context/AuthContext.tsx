@@ -58,6 +58,8 @@ interface AuthContextValue {
     email: string,
     password: string
   ) => Promise<{ alreadyVerified: boolean; email: string }>;
+  updateUserDisplayName: (fullName: string) => Promise<void>;
+  profileVersion: number;
   logout: () => Promise<void>;
 }
 
@@ -66,6 +68,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profileVersion, setProfileVersion] = useState(0);
   const [verificationState, setVerificationState] = useState<VerificationState>({
     email: '',
     sent: false,
@@ -252,6 +255,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const updateUserDisplayName = useCallback(async (fullName: string): Promise<void> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error('Authentication required to update your profile.');
+    }
+    const cleanName = fullName.trim().replace(/\s+/g, ' ');
+    if (cleanName.length < 2) {
+      throw new Error('Full name must be at least 2 characters.');
+    }
+    await updateProfile(current, { displayName: cleanName });
+    await reload(current);
+    setFirebaseUser(auth.currentUser);
+    setProfileVersion((v) => v + 1);
+  }, []);
+
   const logout = useCallback(async (): Promise<void> => {
     manualFlowActiveRef.current = false;
     await signOut(auth);
@@ -276,6 +294,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signInWithGoogle,
       sendPasswordReset,
       resendVerificationEmail,
+      updateUserDisplayName,
+      profileVersion,
       logout,
     }),
     [
@@ -287,6 +307,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signInWithGoogle,
       sendPasswordReset,
       resendVerificationEmail,
+      updateUserDisplayName,
+      profileVersion,
       logout,
     ]
   );

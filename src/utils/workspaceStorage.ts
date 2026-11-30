@@ -1,4 +1,5 @@
 import type {
+  AccountOnboardingProfile,
   ActivityLog,
   DocumentBlock,
   DocumentRecord,
@@ -8,6 +9,7 @@ import type {
   NoteItem,
   ShareRecord,
 } from '../types/storebet';
+import { sanitizeLoadedAccountProfile } from './onboardingValidation';
 import { sanitizeRichHtml, sanitizeWebUrl } from './sanitize';
 
 export const DEFAULT_PLAN_LABEL = 'Personal Vault';
@@ -16,6 +18,7 @@ export const DEFAULT_QUOTA_BYTES = 15 * 1024 * 1024 * 1024; // 15 GB
 const WORKSPACE_STORAGE_PREFIX = 'storebet:workspace:v1:';
 
 export interface WorkspaceState {
+  accountProfile: AccountOnboardingProfile | null;
   folders: FolderItem[];
   files: FileItem[];
   documents: DocumentRecord[];
@@ -27,6 +30,7 @@ export interface WorkspaceState {
 
 export function createEmptyWorkspace(): WorkspaceState {
   return {
+    accountProfile: null,
     folders: [],
     files: [],
     documents: [],
@@ -161,6 +165,8 @@ export function loadUserWorkspace(uid: string): WorkspaceState {
       return createEmptyWorkspace();
     }
 
+    const accountProfile = sanitizeLoadedAccountProfile(parsed.accountProfile, uid);
+
     const folders = Array.isArray(parsed.folders)
       ? parsed.folders.filter((item): item is FolderItem => isRecordOwnedBy(item, uid))
       : [];
@@ -199,7 +205,16 @@ export function loadUserWorkspace(uid: string): WorkspaceState {
         )
       : [];
 
-    return { folders, files, documents, mediaAssets, notes, shares, activityLogs };
+    return {
+      accountProfile,
+      folders,
+      files,
+      documents,
+      mediaAssets,
+      notes,
+      shares,
+      activityLogs,
+    };
   } catch {
     return createEmptyWorkspace();
   }
@@ -217,7 +232,9 @@ export function saveUserWorkspace(
   }
 
   try {
+    const sanitizedProfile = sanitizeLoadedAccountProfile(state.accountProfile, uid);
     const sanitized: WorkspaceState = {
+      accountProfile: sanitizedProfile,
       folders: state.folders.filter((item) => item.ownerId === uid),
       files: state.files
         .filter((item) => item.ownerId === uid)

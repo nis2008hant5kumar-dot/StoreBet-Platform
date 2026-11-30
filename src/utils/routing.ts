@@ -20,8 +20,15 @@ export const VIEW_TO_PATH: Record<NavView, string> = {
   settings: '/settings',
 };
 
+export const ONBOARDING_ROUTE = '/onboarding';
+
 export function isAuthRoute(pathname: string): pathname is AuthRoute {
   return AUTH_ROUTES.includes(pathname as AuthRoute);
+}
+
+export function isOnboardingRoute(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  return clean === ONBOARDING_ROUTE;
 }
 
 export function pathToNavView(pathname: string): NavView | null {
@@ -38,14 +45,14 @@ export function pathToNavView(pathname: string): NavView | null {
 }
 
 /**
- * Ensures returnTo is a safe same-origin private application path and never loops back to an auth screen.
+ * Ensures returnTo is a safe same-origin private application path and never loops back to an auth or onboarding screen.
  */
 export function sanitizeReturnTo(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return '/dashboard';
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/dashboard';
   const pathOnly = trimmed.split('?')[0].split('#')[0];
-  if (isAuthRoute(pathOnly)) return '/dashboard';
+  if (isAuthRoute(pathOnly) || isOnboardingRoute(pathOnly)) return '/dashboard';
   if (pathToNavView(pathOnly) === null) return '/dashboard';
   return trimmed;
 }

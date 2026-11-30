@@ -12,6 +12,7 @@ import {
   saveUserWorkspace,
 } from './utils/workspaceStorage';
 import type {
+  AccountOnboardingProfile,
   ActivityLog,
   DocumentBlock,
   DocumentRecord,
@@ -25,7 +26,12 @@ import type {
 } from './types/storebet';
 import { useTheme } from './hooks/useTheme';
 import { calculateStorageBreakdown, inferCategoryFromMime } from './utils/formatters';
-import { deleteMediaBlob, loadMediaBlob, saveMediaBlob } from './utils/mediaStore';
+import {
+  deleteMediaBlob,
+  loadMediaBlob,
+  PROFILE_AVATAR_ASSET_ID,
+  saveMediaBlob,
+} from './utils/mediaStore';
 import {
   bulkDeleteFilesPermanentlyInWorkspace,
   bulkMoveFilesInWorkspace,
@@ -40,11 +46,25 @@ import {
 import {
   type AuthRoute,
   isAuthRoute,
+  isOnboardingRoute,
+  ONBOARDING_ROUTE,
   pathToNavView,
   sanitizeReturnTo,
   VIEW_TO_PATH,
 } from './utils/routing';
+import {
+  getTodayLocalIsoDate,
+  validateDateOfBirth,
+  validateFullName,
+  validateOccupation,
+  validatePrimaryUses,
+  validateUserCategory,
+} from './utils/onboardingValidation';
 import { AuthScreen } from './components/auth/AuthScreen';
+import {
+  OnboardingScreen,
+  type OnboardingSubmissionPayload,
+} from './components/onboarding/OnboardingScreen';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MobileNav } from './components/layout/MobileNav';
@@ -62,7 +82,7 @@ import { PhotosView } from './components/views/PhotosView';
 import { FavoritesView } from './components/views/FavoritesView';
 import { SharedView } from './components/views/SharedView';
 import { TrashView } from './components/views/TrashView';
-import { SettingsView } from './components/views/SettingsView';
+import { SettingsView, type ProfileUpdatePayload } from './components/views/SettingsView';
 
 const MAX_PREVIEW_FILE_BYTES = 100 * 1024 * 1024; // 100 MB validation limit
 
@@ -86,7 +106,7 @@ function resolveProviderLabel(fbUser: User | null): string {
 
 function AppContent() {
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme();
-  const { status, firebaseUser, logout } = useAuth();
+  const { status, firebaseUser, updateUserDisplayName, profileVersion, logout } = useAuth();
 
   const [locationPath, setLocationPath] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
@@ -131,11 +151,25 @@ function AppContent() {
 
   const isAuthenticated = status === 'authenticated' && Boolean(firebaseUser);
 
-  // Route guard based on the 4 explicit auth states:
+  const [workspace, setWorkspace] = useState<WorkspaceState & { uid: string | null }>(() => ({
+    uid: null,
+    ...createEmptyWorkspace(),
+  }));
+
+  const isWorkspaceReady =
+    isAuthenticated && firebaseUser !== null && workspace.uid === firebaseUser.uid;
+  const hasCompletedOnboarding = Boolean(workspace.accountProfile?.onboardingCompleted);
+
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [avatarVersion, setAvatarVersion] = useState(0);
+
+  // Route guard based on auth status, workspace load, and onboarding completion:
   // loading -> wait (no redirect)
   // unverified -> /verify-email
   // signed-out -> /login (preserving valid private returnTo)
-  // authenticated -> intended returnTo or /dashboard (never loop back to /login)
+  // authenticated & !isWorkspaceReady -> wait for per-UID workspace profile resolution
+  // authenticated & !hasCompletedOnboarding -> /onboarding (preserving safe returnTo)
+  // authenticated & hasCompletedOnboarding -> intended returnTo or /dashboard (never loop to /login or /onboarding)
   useEffect(() => {
     if (status === 'loading') return;
 
@@ -158,17 +192,44 @@ function AppContent() {
       return;
     }
 
-    if (locationPath === '/' || isAuthRoute(locationPath)) {
-      const params = new URLSearchParams(locationSearch);
-      const destination = sanitizeReturnTo(params.get('returnTo'));
-      navigateTo(destination, true);
+    if (!isWorkspaceReady) return;
+
+    const params = new URLSearchParams(locationSearch);
+
+    if (!hasCompletedOnboarding) {
+      const destination =
+        isAuthRoute(locationPath) || isOnboardingRoute(locationPath) || locationPath === '/'
+          ? sanitizeReturnTo(params.get('returnTo'))
+          : sanitizeReturnTo(`${locationPath}${locationSearch}`);
+
+      const targetUrl =
+        destination !== '/dashboard'
+          ? `${ONBOARDING_ROUTE}?returnTo=${encodeURIComponent(destination)}`
+          : ONBOARDING_ROUTE;
+
+      if (!isOnboardingRoute(locationPath)) {
+        navigateTo(targetUrl, true);
+      }
       return;
     }
 
-    if (pathToNavView(locationPath) === null) {
-      navigateTo('/dashboard', true);
+    if (
+      locationPath === '/' ||
+      isAuthRoute(locationPath) ||
+      isOnboardingRoute(locationPath) ||
+      pathToNavView(locationPath) === null
+    ) {
+      const destination = sanitizeReturnTo(params.get('returnTo'));
+      navigateTo(destination, true);
     }
-  }, [status, locationPath, locationSearch, navigateTo]);
+  }, [
+    status,
+    isWorkspaceReady,
+    hasCompletedOnboarding,
+    locationPath,
+    locationSearch,
+    navigateTo,
+  ]);
 
   const activeView: NavView = pathToNavView(locationPath) ?? 'dashboard';
 
@@ -176,24 +237,21 @@ function AppContent() {
     () => ({
       uid: firebaseUser?.uid ?? '',
       displayName:
+        workspace.accountProfile?.fullName ||
         firebaseUser?.displayName ||
         (firebaseUser?.email ? firebaseUser.email.split('@')[0] : 'StoreBet User'),
       email: firebaseUser?.email ?? '',
       emailVerified: firebaseUser?.emailVerified ?? false,
-      avatarUrl: firebaseUser?.photoURL ?? '',
+      avatarUrl: customAvatarUrl || firebaseUser?.photoURL || '',
       planLabel: DEFAULT_PLAN_LABEL,
       quotaBytes: DEFAULT_QUOTA_BYTES,
       createdAt: firebaseUser?.metadata.creationTime,
       lastSignInAt: firebaseUser?.metadata.lastSignInTime,
       providerLabel: resolveProviderLabel(firebaseUser),
+      onboardingProfile: workspace.accountProfile,
     }),
-    [firebaseUser]
+    [firebaseUser, workspace.accountProfile, customAvatarUrl, profileVersion]
   );
-
-  const [workspace, setWorkspace] = useState<WorkspaceState & { uid: string | null }>(() => ({
-    uid: null,
-    ...createEmptyWorkspace(),
-  }));
 
   const { folders, files, documents, mediaAssets, notes, shares, activityLogs } = workspace;
 
@@ -247,10 +305,60 @@ function AppContent() {
     setNewFolderName('');
   }, [isAuthenticated, firebaseUser]);
 
+  // Load user-uploaded profile avatar per authenticated UID from IndexedDB.
+  useEffect(() => {
+    if (!isAuthenticated || !firebaseUser?.uid) {
+      setCustomAvatarUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) {
+          URL.revokeObjectURL(prev);
+        }
+        return null;
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let createdUrl: string | null = null;
+
+    void loadMediaBlob(firebaseUser.uid, PROFILE_AVATAR_ASSET_ID)
+      .then((blob) => {
+        if (cancelled) return;
+        if (!blob) {
+          setCustomAvatarUrl((prev) => {
+            if (prev && prev.startsWith('blob:')) {
+              URL.revokeObjectURL(prev);
+            }
+            return null;
+          });
+          return;
+        }
+        createdUrl = URL.createObjectURL(blob);
+        setCustomAvatarUrl((prev) => {
+          if (prev && prev.startsWith('blob:') && prev !== createdUrl) {
+            URL.revokeObjectURL(prev);
+          }
+          return createdUrl;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCustomAvatarUrl(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [isAuthenticated, firebaseUser?.uid, avatarVersion]);
+
   // Persist only the matching UID's own workspace state (never credentials or tokens)
   useEffect(() => {
     if (isAuthenticated && firebaseUser && workspace.uid === firebaseUser.uid) {
       saveUserWorkspace(firebaseUser.uid, {
+        accountProfile: workspace.accountProfile,
         folders: workspace.folders,
         files: workspace.files,
         documents: workspace.documents,
@@ -1241,9 +1349,147 @@ function AppContent() {
     });
   };
 
+  const saveOnboardingAndProfile = useCallback(
+    async (
+      payload: OnboardingSubmissionPayload | ProfileUpdatePayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!isAuthenticated || !firebaseUser || workspaceRef.current.uid !== firebaseUser.uid) {
+        return { ok: false, error: 'Your session is not active. Please sign in again.' };
+      }
+
+      const nameRes = validateFullName(payload.fullName);
+      if (!nameRes.ok) return nameRes;
+
+      const dobRes = validateDateOfBirth(payload.dateOfBirth, getTodayLocalIsoDate());
+      if (!dobRes.ok) return dobRes;
+
+      const catRes = validateUserCategory(payload.userCategory);
+      if (!catRes.ok) return catRes;
+
+      const occRes = validateOccupation(payload.occupation, payload.occupationCustom);
+      if (!occRes.ok) return occRes;
+
+      const usesRes = validatePrimaryUses(payload.primaryUses, payload.primaryUseCustom);
+      if (!usesRes.ok) return usesRes;
+
+      const uid = firebaseUser.uid;
+
+      try {
+        if (firebaseUser.displayName !== nameRes.value) {
+          await updateUserDisplayName(nameRes.value);
+        }
+
+        let hasCustomAvatar = Boolean(workspaceRef.current.accountProfile?.hasCustomAvatar);
+        if (payload.avatarFile) {
+          await saveMediaBlob(uid, PROFILE_AVATAR_ASSET_ID, payload.avatarFile, {
+            name: payload.avatarFile.name,
+            mimeType: payload.avatarFile.type,
+            sizeBytes: payload.avatarFile.size,
+          });
+          hasCustomAvatar = true;
+          setAvatarVersion((v) => v + 1);
+        } else if (payload.removeCustomAvatar) {
+          await deleteMediaBlob(uid, PROFILE_AVATAR_ASSET_ID);
+          hasCustomAvatar = false;
+          setAvatarVersion((v) => v + 1);
+        }
+
+        const now = new Date().toISOString();
+        const existingProfile = workspaceRef.current.accountProfile;
+        const nextProfile: AccountOnboardingProfile = {
+          ownerId: uid,
+          onboardingCompleted: true,
+          completedAt: existingProfile?.completedAt || now,
+          fullName: nameRes.value,
+          dateOfBirth: dobRes.value,
+          hasCustomAvatar,
+          userCategory: catRes.value,
+          occupation: occRes.value,
+          occupationCustom: occRes.custom,
+          primaryUses: usesRes.values,
+          primaryUseCustom: usesRes.custom,
+          updatedAt: now,
+        };
+
+        const latest = workspaceRef.current;
+        const nextWorkspaceState: WorkspaceState = {
+          accountProfile: nextProfile,
+          folders: latest.folders,
+          files: latest.files,
+          documents: latest.documents,
+          mediaAssets: latest.mediaAssets,
+          notes: latest.notes,
+          shares: latest.shares,
+          activityLogs: latest.activityLogs,
+        };
+
+        const persisted = saveUserWorkspace(uid, nextWorkspaceState);
+        if (!persisted.ok) {
+          return {
+            ok: false,
+            error:
+              persisted.error ||
+              'Unable to save your profile details locally. Please try again.',
+          };
+        }
+
+        const hydrated = { uid, ...nextWorkspaceState };
+        workspaceRef.current = hydrated;
+        setWorkspace(hydrated);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to save your profile right now. Please try again.',
+        };
+      }
+    },
+    [isAuthenticated, firebaseUser, updateUserDisplayName]
+  );
+
+  const handleCompleteOnboarding = useCallback(
+    async (
+      payload: OnboardingSubmissionPayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const result = await saveOnboardingAndProfile(payload);
+      if (!result.ok) {
+        return result;
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const destination = sanitizeReturnTo(params.get('returnTo'));
+      navigateTo(destination, true);
+      pushToast('Welcome to StoreBet!', 'Your workspace has been personalized.', 'success');
+      return { ok: true };
+    },
+    [saveOnboardingAndProfile, navigateTo, pushToast]
+  );
+
+  const handleUpdateProfile = useCallback(
+    async (
+      payload: ProfileUpdatePayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const result = await saveOnboardingAndProfile(payload);
+      if (result.ok) {
+        pushToast('Profile updated', 'Your personal details have been saved.', 'success');
+      }
+      return result;
+    },
+    [saveOnboardingAndProfile, pushToast]
+  );
+
   const handleLogout = async () => {
     try {
       revokeFileObjectUrls(filesRef.current);
+      setCustomAvatarUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) {
+          URL.revokeObjectURL(prev);
+        }
+        return null;
+      });
       await logout();
       setSearchQuery('');
       setMobileMenuOpen(false);
@@ -1324,8 +1570,71 @@ function AppContent() {
     );
   }
 
-  // 3. Wait briefly during history redirect if authenticated user lands on / or an auth route
-  if (locationPath === '/' || isAuthRoute(locationPath) || pathToNavView(locationPath) === null) {
+  // 3. Wait until per-UID workspace & onboarding state has loaded before rendering onboarding or dashboard
+  if (!isWorkspaceReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+            <svg
+              className="h-5 w-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="4" y="11" width="16" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            </svg>
+          </span>
+          <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            StoreBet
+          </span>
+        </div>
+        <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+          <span>Loading your workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. Mandatory first-time user onboarding before showing dashboard or any private workspace views
+  if (!hasCompletedOnboarding) {
+    if (!isOnboardingRoute(locationPath)) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+          <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+        </div>
+      );
+    }
+
+    return (
+      <OnboardingScreen
+        initialDisplayName={
+          firebaseUser?.displayName ||
+          (firebaseUser?.email ? firebaseUser.email.split('@')[0] : '')
+        }
+        email={user.email}
+        googlePhotoUrl={firebaseUser?.photoURL ?? ''}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={toggleTheme}
+        onLogout={handleLogout}
+        onCompleteOnboarding={handleCompleteOnboarding}
+      />
+    );
+  }
+
+  // 5. Wait briefly during history redirect if completed user lands on /, /onboarding, or an auth route
+  if (
+    locationPath === '/' ||
+    isAuthRoute(locationPath) ||
+    isOnboardingRoute(locationPath) ||
+    pathToNavView(locationPath) === null
+  ) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
@@ -1508,6 +1817,7 @@ function AppContent() {
               user={user}
               themePreference={preference}
               onChangeTheme={setPreference}
+              onUpdateProfile={handleUpdateProfile}
               onLogout={handleLogout}
             />
           )}

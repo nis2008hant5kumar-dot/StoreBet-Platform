@@ -10,6 +10,8 @@ export const ALLOWED_DOCUMENT_IMAGE_TYPES = new Set([
 ]);
 
 export const MAX_DOCUMENT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per embedded image
+export const MAX_AVATAR_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB per profile picture
+export const PROFILE_AVATAR_ASSET_ID = 'profile-avatar';
 
 interface StoredMediaRecord {
   key: string;
@@ -69,6 +71,30 @@ export function validateDocumentImageFile(
     return {
       ok: false,
       error: 'Image exceeds the 10 MB per-image limit.',
+    };
+  }
+  return { ok: true };
+}
+
+export function validateAvatarImageFile(
+  file: File
+): { ok: true } | { ok: false; error: string } {
+  if (!ALLOWED_DOCUMENT_IMAGE_TYPES.has(file.type)) {
+    return {
+      ok: false,
+      error: 'Unsupported image format. Choose PNG, JPG, WebP, or GIF.',
+    };
+  }
+  if (file.size <= 0) {
+    return {
+      ok: false,
+      error: 'Selected image file is empty.',
+    };
+  }
+  if (file.size > MAX_AVATAR_IMAGE_BYTES) {
+    return {
+      ok: false,
+      error: 'Profile picture exceeds the 5 MB size limit.',
     };
   }
   return { ok: true };
