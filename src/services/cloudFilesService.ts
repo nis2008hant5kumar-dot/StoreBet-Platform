@@ -1,3 +1,4 @@
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -23,7 +24,10 @@ import type { FileItem } from '../types/storebet';
 import { sanitizeWebUrl } from '../utils/sanitize';
 import {
   MAX_CLOUD_UPLOAD_BYTES,
+  UPLOAD_STALL_TIMEOUT_MS,
   buildCloudStoragePath,
+  buildDocumentAssetStoragePath,
+  buildProfileAvatarStoragePath,
   isOwnedStoragePath,
   mapFirebaseFileError,
   mapFirestoreDocToFileItem,
@@ -33,6 +37,8 @@ import {
 export {
   MAX_CLOUD_UPLOAD_BYTES,
   buildCloudStoragePath,
+  buildDocumentAssetStoragePath,
+  buildProfileAvatarStoragePath,
   isOwnedStoragePath,
   mapFirebaseFileError,
   mapFirestoreDocToFileItem,
@@ -85,6 +91,125 @@ export function subscribeToUserCloudFiles(
   );
 }
 
+async function executeResumableStorageUpload(params: {
+  uid: string;
+  storagePath: string;
+  blob: Blob;
+  contentType: string;
+  onProgress?: (percent: number) => void;
+  onTaskCreated?: (task: UploadTask) => void;
+}): Promise<{ downloadURL: string; storageRef: ReturnType<typeof ref> }> {
+  const { uid, storagePath, blob, contentType, onProgress, onTaskCreated } = params;
+
+  const currentUser = auth.currentUser;
+  if (!currentUser || !uid || currentUser.uid !== uid) {
+    throw new Error('You must be signed in before uploading files.');
+  }
+  if (!isOwnedStoragePath(uid, storagePath)) {
+    throw new Error('Refused upload: target storage path is outside your personal directory.');
+  }
+
+  const storageRef = ref(storage, storagePath);
+  const uploadTask = uploadBytesResumable(storageRef, blob, { contentType });
+  onTaskCreated?.(uploadTask);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let lastBytesTransferred = -1;
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
+      let unsubscribeAuth: Unsubscribe | null = null;
+
+      const cleanup = () => {
+        if (stallTimer !== null) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+        if (unsubscribeAuth) {
+          unsubscribeAuth();
+          unsubscribeAuth = null;
+        }
+      };
+
+      const failOnce = (reason: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(reason);
+      };
+
+      const resetStallTimer = () => {
+        if (stallTimer !== null) {
+          clearTimeout(stallTimer);
+        }
+        stallTimer = setTimeout(() => {
+          if (settled) return;
+          try {
+            uploadTask.cancel();
+          } catch {
+            // Ignore cancel failure if task already ended
+          }
+          failOnce({
+            code: 'storage/stall-timeout',
+            message: 'Upload stalled without progress.',
+          });
+        }, UPLOAD_STALL_TIMEOUT_MS);
+      };
+
+      unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
+        if (!fbUser || fbUser.uid !== uid) {
+          try {
+            uploadTask.cancel();
+          } catch {
+            // Ignore cancel error
+          }
+          failOnce(new Error('Upload aborted because your authentication session changed.'));
+        }
+      });
+
+      resetStallTimer();
+
+      uploadTask.on(
+        'state_changed',
+        (snapshot) => {
+          if (settled) return;
+          if (snapshot.bytesTransferred > lastBytesTransferred) {
+            lastBytesTransferred = snapshot.bytesTransferred;
+            resetStallTimer();
+          }
+          if (blob.size > 0 && snapshot.totalBytes > 0) {
+            const rawPct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+            // Keep at <=99% until Firebase completion handler fires 100%
+            onProgress?.(Math.min(99, Math.max(0, rawPct)));
+          }
+        },
+        (uploadErr) => {
+          failOnce(uploadErr);
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          onProgress?.(100);
+          resolve();
+        }
+      );
+    });
+  } catch (err) {
+    throw new Error(mapFirebaseFileError(err, 'upload'));
+  }
+
+  let downloadURL = '';
+  try {
+    downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
+  } catch (err) {
+    await deleteObject(storageRef).catch(() => undefined);
+    throw new Error(mapFirebaseFileError(err, 'upload'));
+  }
+
+  return { downloadURL, storageRef };
+}
+
 export async function uploadUserCloudFile(
   params: UploadCloudFileParams
 ): Promise<UploadCloudFileResult> {
@@ -116,52 +241,21 @@ export async function uploadUserCloudFile(
   const fileDocRef = doc(collection(db, 'users', uid, 'files'));
   const fileId = fileDocRef.id;
   const storagePath = buildCloudStoragePath(uid, fileId, file.name);
-  const storageRef = ref(storage, storagePath);
   const contentType = file.type || 'application/octet-stream';
 
   onPhaseChange?.('uploading');
   onProgress?.(0);
 
-  const uploadTask = uploadBytesResumable(storageRef, file, { contentType });
-  onTaskCreated?.(uploadTask);
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      uploadTask.on(
-        'state_changed',
-        (snapshot) => {
-          if (snapshot.totalBytes > 0) {
-            const pct = Math.min(
-              100,
-              Math.max(0, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100))
-            );
-            onProgress?.(pct);
-          } else {
-            onProgress?.(100);
-          }
-        },
-        (uploadErr) => {
-          reject(uploadErr);
-        },
-        () => {
-          onProgress?.(100);
-          resolve();
-        }
-      );
-    });
-  } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'upload'));
-  }
+  const { downloadURL, storageRef } = await executeResumableStorageUpload({
+    uid,
+    storagePath,
+    blob: file,
+    contentType,
+    onProgress,
+    onTaskCreated,
+  });
 
   onPhaseChange?.('saving_metadata');
-
-  let downloadURL = '';
-  try {
-    downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
-  } catch (err) {
-    await deleteObject(storageRef).catch(() => undefined);
-    throw new Error(mapFirebaseFileError(err, 'upload'));
-  }
 
   try {
     await setDoc(fileDocRef, {
@@ -171,7 +265,9 @@ export async function uploadUserCloudFile(
       size: file.size,
       type: contentType,
       folderId: folderId ?? null,
+      isFavorite: false,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
   } catch (err) {
     await deleteObject(storageRef).catch(() => undefined);
@@ -179,6 +275,73 @@ export async function uploadUserCloudFile(
   }
 
   return { fileId, storagePath, downloadURL };
+}
+
+export async function uploadDocumentImageAsset(
+  uid: string,
+  assetId: string,
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  onProgress?: (percent: number) => void
+): Promise<{ storagePath: string; downloadURL: string }> {
+  const storagePath = buildDocumentAssetStoragePath(uid, assetId, fileName);
+  const { downloadURL } = await executeResumableStorageUpload({
+    uid,
+    storagePath,
+    blob,
+    contentType: mimeType || 'image/png',
+    onProgress,
+  });
+  return { storagePath, downloadURL };
+}
+
+export async function uploadUserProfileAvatar(
+  uid: string,
+  file: File
+): Promise<{ storagePath: string; downloadURL: string }> {
+  const storagePath = buildProfileAvatarStoragePath(
+    uid,
+    `${Date.now()}-${file.name || 'avatar.png'}`
+  );
+  const { downloadURL } = await executeResumableStorageUpload({
+    uid,
+    storagePath,
+    blob: file,
+    contentType: file.type || 'image/png',
+  });
+  return { storagePath, downloadURL };
+}
+
+export async function deleteUserStorageObjectIfOwned(
+  uid: string,
+  storagePath: string | undefined | null
+): Promise<void> {
+  if (!uid || !storagePath || !isOwnedStoragePath(uid, storagePath)) return;
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code !== 'storage/object-not-found') {
+      throw new Error(mapFirebaseFileError(err, 'delete'));
+    }
+  }
+}
+
+export async function resolveOwnedStorageDownloadUrl(
+  uid: string,
+  storagePath: string
+): Promise<string | null> {
+  if (!uid || !isOwnedStoragePath(uid, storagePath)) return null;
+  try {
+    const freshUrl = await getDownloadURL(ref(storage, storagePath));
+    return sanitizeWebUrl(freshUrl);
+  } catch {
+    return null;
+  }
 }
 
 function triggerAnchorDownload(href: string, fileName: string, openInNewTab: boolean): void {
@@ -325,6 +488,7 @@ export async function updateUserCloudFileMetadata(
   }
 
   if (Object.keys(updatePayload).length === 0) return;
+  updatePayload.updatedAt = serverTimestamp();
 
   try {
     await updateDoc(fileDocRef, updatePayload);

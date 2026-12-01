@@ -101,11 +101,20 @@ export function sanitizeDocumentBlocks(blocks: DocumentBlock[]): DocumentBlock[]
         block.align === 'left' || block.align === 'center' || block.align === 'right'
           ? block.align
           : 'center';
+      const safeDownloadUrl = sanitizeWebUrl(block.downloadURL) ?? undefined;
+      const safeStoragePath =
+        typeof block.storagePath === 'string' &&
+        !block.storagePath.includes('..') &&
+        block.storagePath.startsWith('user_uploads/')
+          ? block.storagePath
+          : undefined;
       cleanBlocks.push({
         id: block.id,
         type: 'image',
         assetId: block.assetId,
         fileName: typeof block.fileName === 'string' ? block.fileName : 'Image',
+        ...(safeDownloadUrl ? { downloadURL: safeDownloadUrl } : {}),
+        ...(safeStoragePath ? { storagePath: safeStoragePath } : {}),
         caption: typeof block.caption === 'string' ? block.caption : '',
         alt: typeof block.alt === 'string' ? block.alt : '',
         widthPercent: width,

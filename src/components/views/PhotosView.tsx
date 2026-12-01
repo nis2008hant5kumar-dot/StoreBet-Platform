@@ -152,7 +152,7 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
       <p className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
         <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
         <span>
-          Private photo access by default · Signed Cloud Storage authorization rules will protect all originals in Phase 3.
+          Private photo access by default · Protected by Firebase Authentication and per-user Cloud Storage &amp; Firestore rules.
         </span>
       </p>
 

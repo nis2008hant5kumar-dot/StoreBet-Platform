@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import {
   DEFAULT_PLAN_LABEL,
   DEFAULT_QUOTA_BYTES,
-  type WorkspaceState,
   createEmptyWorkspace,
   loadUserWorkspace,
   revokeFileObjectUrls,
@@ -21,6 +20,7 @@ import type {
   MediaAssetRecord,
   NavView,
   NoteItem,
+  ShareRecord,
   ToastMessage,
   UserProfile,
 } from './types/storebet';
@@ -33,23 +33,44 @@ import {
   saveMediaBlob,
 } from './utils/mediaStore';
 import {
-  bulkDeleteFilesPermanentlyInWorkspace,
-  bulkMoveFilesInWorkspace,
-  bulkTrashFilesInWorkspace,
-  collectOrphanedMediaAssetIds,
   computeDocumentByteSize,
-  createDocumentInWorkspace,
   exportDocumentAsMarkdown,
-  registerDocumentMediaAsset,
-  updateDocumentInWorkspace,
 } from './utils/workspaceOperations';
+import { documentRecordToFileItem } from './services/cloudFileHelpers';
 import {
   deleteUserCloudFile,
+  deleteUserStorageObjectIfOwned,
   downloadUserCloudFile,
   subscribeToUserCloudFiles,
   updateUserCloudFileMetadata,
   uploadUserCloudFile,
+  uploadUserProfileAvatar,
 } from './services/cloudFilesService';
+import {
+  appendUserActivityLog,
+  batchDeleteUserDocumentsForever,
+  batchUpdateUserDocuments,
+  deleteUserDocumentForever,
+  deleteUserFolderForever,
+  deleteUserNoteForever,
+  saveUserAccountProfile,
+  saveUserDocument,
+  saveUserFolder,
+  saveUserNote,
+  subscribeToUserAccountProfile,
+  subscribeToUserActivityLogs,
+  subscribeToUserDocuments,
+  subscribeToUserFolders,
+  subscribeToUserNotes,
+  updateUserDocumentFields,
+  updateUserFolder,
+  updateUserNote,
+} from './services/cloudWorkspaceService';
+import {
+  type MigrationStatus,
+  migrateLocalWorkspaceToCloud,
+} from './services/workspaceMigrationService';
+import { sanitizeDocumentBlocks } from './utils/workspaceStorage';
 import {
   type AuthRoute,
   isAuthRoute,
@@ -112,6 +133,33 @@ function resolveProviderLabel(fbUser: User | null): string {
   return ids[0] || 'Firebase Auth';
 }
 
+function collectReferencedAssetIds(docs: DocumentRecord[], files: FileItem[]): Set<string> {
+  const referenced = new Set<string>();
+  for (const file of files) {
+    if (file.mediaAssetId) referenced.add(file.mediaAssetId);
+  }
+  for (const docItem of docs) {
+    for (const block of docItem.blocks) {
+      if (block.type === 'image' && block.assetId) {
+        referenced.add(block.assetId);
+      }
+    }
+  }
+  return referenced;
+}
+
+function collectReferencedStoragePaths(docs: DocumentRecord[]): Set<string> {
+  const paths = new Set<string>();
+  for (const docItem of docs) {
+    for (const block of docItem.blocks) {
+      if (block.type === 'image' && block.storagePath) {
+        paths.add(block.storagePath);
+      }
+    }
+  }
+  return paths;
+}
+
 function AppContent() {
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme();
   const { status, firebaseUser, updateUserDisplayName, profileVersion, logout } = useAuth();
@@ -159,25 +207,53 @@ function AppContent() {
 
   const isAuthenticated = status === 'authenticated' && Boolean(firebaseUser);
 
-  const [workspace, setWorkspace] = useState<WorkspaceState & { uid: string | null }>(() => ({
-    uid: null,
-    ...createEmptyWorkspace(),
-  }));
+  // Authoritative Cloud Firestore Workspace State
+  const [sessionUid, setSessionUid] = useState<string | null>(null);
+  const [accountProfile, setAccountProfile] = useState<AccountOnboardingProfile | null>(null);
+  const [profileResolved, setProfileResolved] = useState(false);
 
-  const isWorkspaceReady =
-    isAuthenticated && firebaseUser !== null && workspace.uid === firebaseUser.uid;
-  const hasCompletedOnboarding = Boolean(workspace.accountProfile?.onboardingCompleted);
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
+  const [mediaAssets, setMediaAssets] = useState<MediaAssetRecord[]>([]);
+  const [shares, setShares] = useState<ShareRecord[]>([]);
+
+  const [cloudFiles, setCloudFiles] = useState<FileItem[]>([]);
+  const [cloudFilesLoading, setCloudFilesLoading] = useState(false);
+  const [cloudFilesError, setCloudFilesError] = useState<string | null>(null);
+  const [cloudWorkspaceError, setCloudWorkspaceError] = useState<string | null>(null);
+
+  const [migrationState, setMigrationState] = useState<{
+    uid: string | null;
+    status: MigrationStatus;
+    warnings: string[];
+    error: string | null;
+  }>({
+    uid: null,
+    status: 'idle',
+    warnings: [],
+    error: null,
+  });
 
   const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
   const [avatarVersion, setAvatarVersion] = useState(0);
 
-  // Route guard based on auth status, workspace load, and onboarding completion:
-  // loading -> wait (no redirect)
-  // unverified -> /verify-email
-  // signed-out -> /login (preserving valid private returnTo)
-  // authenticated & !isWorkspaceReady -> wait for per-UID workspace profile resolution
-  // authenticated & !hasCompletedOnboarding -> /onboarding (preserving safe returnTo)
-  // authenticated & hasCompletedOnboarding -> intended returnTo or /dashboard (never loop to /login or /onboarding)
+  const isMigrationReadyForSession =
+    firebaseUser !== null &&
+    migrationState.uid === firebaseUser.uid &&
+    migrationState.status !== 'running';
+
+  const isWorkspaceReady =
+    isAuthenticated &&
+    firebaseUser !== null &&
+    sessionUid === firebaseUser.uid &&
+    profileResolved &&
+    isMigrationReadyForSession;
+
+  const hasCompletedOnboarding = Boolean(accountProfile?.onboardingCompleted);
+
+  // Route guard based on auth status, Firestore workspace readiness, and onboarding completion
   useEffect(() => {
     if (status === 'loading') return;
 
@@ -245,35 +321,34 @@ function AppContent() {
     () => ({
       uid: firebaseUser?.uid ?? '',
       displayName:
-        workspace.accountProfile?.fullName ||
+        accountProfile?.fullName ||
         firebaseUser?.displayName ||
         (firebaseUser?.email ? firebaseUser.email.split('@')[0] : 'StoreBet User'),
       email: firebaseUser?.email ?? '',
       emailVerified: firebaseUser?.emailVerified ?? false,
-      avatarUrl: customAvatarUrl || firebaseUser?.photoURL || '',
+      avatarUrl:
+        customAvatarUrl ||
+        accountProfile?.customAvatarUrl ||
+        firebaseUser?.photoURL ||
+        '',
       planLabel: DEFAULT_PLAN_LABEL,
       quotaBytes: DEFAULT_QUOTA_BYTES,
       createdAt: firebaseUser?.metadata.creationTime,
       lastSignInAt: firebaseUser?.metadata.lastSignInTime,
       providerLabel: resolveProviderLabel(firebaseUser),
-      onboardingProfile: workspace.accountProfile,
+      onboardingProfile: accountProfile,
     }),
-    [firebaseUser, workspace.accountProfile, customAvatarUrl, profileVersion]
+    [firebaseUser, accountProfile, customAvatarUrl, profileVersion]
   );
 
-  const { folders, files, documents, mediaAssets, notes, shares, activityLogs } = workspace;
-
-  const [cloudFiles, setCloudFiles] = useState<FileItem[]>([]);
-  const [cloudFilesLoading, setCloudFilesLoading] = useState(false);
-  const [cloudFilesError, setCloudFilesError] = useState<string | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadModalInitialFile, setUploadModalInitialFile] = useState<File | null>(null);
   const [downloadingFileIds, setDownloadingFileIds] = useState<Set<string>>(() => new Set());
   const [deletingFileIds, setDeletingFileIds] = useState<Set<string>>(() => new Set());
 
   const documentFiles = useMemo(
-    () => files.filter((f) => f.kind === 'document'),
-    [files]
+    () => documents.map((docItem) => documentRecordToFileItem(docItem)),
+    [documents]
   );
   const allFiles = useMemo(
     () => [...cloudFiles, ...documentFiles],
@@ -300,15 +375,22 @@ function AppContent() {
   });
 
   const activeSessionUidRef = useRef<string | null>(null);
-  const workspaceRef = useRef(workspace);
-  workspaceRef.current = workspace;
+  const foldersRef = useRef<FolderItem[]>(folders);
+  foldersRef.current = folders;
+  const documentsRef = useRef<DocumentRecord[]>(documents);
+  documentsRef.current = documents;
+  const notesRef = useRef<NoteItem[]>(notes);
+  notesRef.current = notes;
+  const accountProfileRef = useRef<AccountOnboardingProfile | null>(accountProfile);
+  accountProfileRef.current = accountProfile;
+  const mediaAssetsRef = useRef<MediaAssetRecord[]>(mediaAssets);
+  mediaAssetsRef.current = mediaAssets;
   const filesRef = useRef<FileItem[]>(allFiles);
   filesRef.current = allFiles;
   const downloadingIdsRef = useRef<Set<string>>(new Set());
   const deletingIdsRef = useRef<Set<string>>(new Set());
 
-  // Load isolated workspace state for the authenticated UID, or reset to empty on sign-out.
-  // Brand-new users always start with 0 bytes used and zero files, folders, notes, shares, or logs.
+  // Reset per-session state when UID changes & run idempotent local-to-cloud migration
   useEffect(() => {
     const nextUid = isAuthenticated && firebaseUser ? firebaseUser.uid : null;
     if (activeSessionUidRef.current === nextUid) return;
@@ -318,13 +400,19 @@ function AppContent() {
     downloadingIdsRef.current.clear();
     deletingIdsRef.current.clear();
 
-    const loaded = nextUid ? loadUserWorkspace(nextUid) : createEmptyWorkspace();
-    const hydrated = { uid: nextUid, ...loaded };
-    workspaceRef.current = hydrated;
-    setWorkspace(hydrated);
+    setSessionUid(nextUid);
+    setAccountProfile(null);
+    setProfileResolved(false);
+    setFolders([]);
+    setNotes([]);
+    setDocuments([]);
+    setActivityLogs([]);
+    setMediaAssets([]);
+    setShares([]);
     setCloudFiles([]);
     setCloudFilesLoading(Boolean(nextUid));
     setCloudFilesError(null);
+    setCloudWorkspaceError(null);
     setUploadModalOpen(false);
     setUploadModalInitialFile(null);
     setDownloadingFileIds(new Set());
@@ -337,22 +425,72 @@ function AppContent() {
     setMoveTargetFileIds(null);
     setNewFolderModalOpen(false);
     setNewFolderName('');
+
+    if (!nextUid) {
+      setMigrationState({ uid: null, status: 'idle', warnings: [], error: null });
+      return;
+    }
+
+    // Load local non-authoritative cache metadata (e.g., shares & local media asset tracking)
+    const localSnapshot = loadUserWorkspace(nextUid);
+    setMediaAssets(localSnapshot.mediaAssets);
+    setShares(localSnapshot.shares);
+
+    setMigrationState({
+      uid: nextUid,
+      status: 'running',
+      warnings: [],
+      error: null,
+    });
+
+    void migrateLocalWorkspaceToCloud(nextUid).then((res) => {
+      if (activeSessionUidRef.current !== nextUid) return;
+      setMigrationState({
+        uid: nextUid,
+        status: res.status,
+        warnings: res.warnings,
+        error: res.error,
+      });
+
+      // If migration failed with permission-denied, surface local backup transparently
+      // instead of hiding the user's pre-existing local data.
+      if (res.status === 'error') {
+        const fallback = loadUserWorkspace(nextUid);
+        if (fallback.accountProfile) {
+          setAccountProfile((prev) => prev ?? fallback.accountProfile);
+        }
+        if (fallback.folders.length > 0) {
+          setFolders((prev) => (prev.length > 0 ? prev : fallback.folders));
+        }
+        if (fallback.notes.length > 0) {
+          setNotes((prev) => (prev.length > 0 ? prev : fallback.notes));
+        }
+        if (fallback.documents.length > 0) {
+          setDocuments((prev) => (prev.length > 0 ? prev : fallback.documents));
+        }
+        if (fallback.activityLogs.length > 0) {
+          setActivityLogs((prev) => (prev.length > 0 ? prev : fallback.activityLogs));
+        }
+      }
+    });
   }, [isAuthenticated, firebaseUser]);
 
-  // Real-time Firestore listener for users/{uid}/files
+  // Real-time Cloud Firestore listeners for all StoreBet user collections
   useEffect(() => {
     if (!isAuthenticated || !firebaseUser?.uid) {
       setCloudFiles([]);
       setCloudFilesLoading(false);
       setCloudFilesError(null);
+      setCloudWorkspaceError(null);
       return;
     }
 
     const targetUid = firebaseUser.uid;
     setCloudFilesLoading(true);
     setCloudFilesError(null);
+    setCloudWorkspaceError(null);
 
-    const unsubscribe = subscribeToUserCloudFiles(
+    const unsubFiles = subscribeToUserCloudFiles(
       targetUid,
       (items) => {
         if (activeSessionUidRef.current !== targetUid) return;
@@ -371,12 +509,124 @@ function AppContent() {
       }
     );
 
+    const unsubProfile = subscribeToUserAccountProfile(
+      targetUid,
+      ({ exists, accountProfile: remoteProfile }) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        if (exists && remoteProfile) {
+          setAccountProfile(remoteProfile);
+        } else if (!exists) {
+          const localFallback = loadUserWorkspace(targetUid).accountProfile;
+          setAccountProfile(localFallback ?? null);
+        }
+        setProfileResolved(true);
+      },
+      (message, code) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudWorkspaceError(message);
+        if (code === 'permission-denied' || code === 'PERMISSION_DENIED') {
+          const localFallback = loadUserWorkspace(targetUid);
+          if (localFallback.accountProfile) {
+            setAccountProfile((prev) => prev ?? localFallback.accountProfile);
+          }
+        }
+        setProfileResolved(true);
+      }
+    );
+
+    const unsubFolders = subscribeToUserFolders(
+      targetUid,
+      (items) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setFolders(items);
+      },
+      (message) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudWorkspaceError(message);
+      }
+    );
+
+    const unsubNotes = subscribeToUserNotes(
+      targetUid,
+      (items) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setNotes(items);
+      },
+      (message) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudWorkspaceError(message);
+      }
+    );
+
+    const unsubDocs = subscribeToUserDocuments(
+      targetUid,
+      (items) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setDocuments(items);
+      },
+      (message) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudWorkspaceError(message);
+      }
+    );
+
+    const unsubLogs = subscribeToUserActivityLogs(
+      targetUid,
+      (items) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setActivityLogs(items);
+      }
+    );
+
     return () => {
-      unsubscribe();
+      unsubFiles();
+      unsubProfile();
+      unsubFolders();
+      unsubNotes();
+      unsubDocs();
+      unsubLogs();
     };
   }, [isAuthenticated, firebaseUser?.uid]);
 
-  // Load user-uploaded profile avatar per authenticated UID from IndexedDB.
+  // Non-authoritative local cache mirror ONLY after migration completes without error
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !firebaseUser?.uid ||
+      sessionUid !== firebaseUser.uid ||
+      migrationState.uid !== firebaseUser.uid ||
+      migrationState.status !== 'completed'
+    ) {
+      return;
+    }
+
+    saveUserWorkspace(firebaseUser.uid, {
+      accountProfile,
+      folders,
+      files: documentFiles,
+      documents,
+      mediaAssets,
+      notes,
+      shares,
+      activityLogs,
+    });
+  }, [
+    isAuthenticated,
+    firebaseUser?.uid,
+    sessionUid,
+    migrationState.uid,
+    migrationState.status,
+    accountProfile,
+    folders,
+    documentFiles,
+    documents,
+    mediaAssets,
+    notes,
+    shares,
+    activityLogs,
+  ]);
+
+  // Load locally cached custom avatar blob for fast offline display if available
   useEffect(() => {
     if (!isAuthenticated || !firebaseUser?.uid) {
       setCustomAvatarUrl((prev) => {
@@ -425,22 +675,6 @@ function AppContent() {
     };
   }, [isAuthenticated, firebaseUser?.uid, avatarVersion]);
 
-  // Persist only the matching UID's local workspace state (uploaded cloud files live in Firebase Storage & Firestore, never localStorage)
-  useEffect(() => {
-    if (isAuthenticated && firebaseUser && workspace.uid === firebaseUser.uid) {
-      saveUserWorkspace(firebaseUser.uid, {
-        accountProfile: workspace.accountProfile,
-        folders: workspace.folders,
-        files: workspace.files.filter((f) => f.kind === 'document'),
-        documents: workspace.documents,
-        mediaAssets: workspace.mediaAssets,
-        notes: workspace.notes,
-        shares: workspace.shares,
-        activityLogs: workspace.activityLogs,
-      });
-    }
-  }, [isAuthenticated, firebaseUser, workspace]);
-
   const activeDocumentId = useMemo(() => {
     if (activeView !== 'files' || !locationPath.startsWith('/files/doc/')) return null;
     const rawId = locationPath.slice('/files/doc/'.length).trim();
@@ -463,14 +697,13 @@ function AppContent() {
 
   useEffect(() => {
     if (
-      isAuthenticated &&
-      workspace.uid === user.uid &&
+      isWorkspaceReady &&
       activeDocumentId &&
       !activeDocument
     ) {
       navigateTo('/files', true);
     }
-  }, [isAuthenticated, workspace.uid, user.uid, activeDocumentId, activeDocument, navigateTo]);
+  }, [isWorkspaceReady, activeDocumentId, activeDocument, navigateTo]);
 
   const authorizedImages = useMemo(
     () =>
@@ -504,18 +737,25 @@ function AppContent() {
     []
   );
 
-  const makeActivityEntry = (
-    action: ActivityLog['action'],
-    targetName: string,
-    targetType: ActivityLog['targetType']
-  ): ActivityLog => ({
-    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-    actorName: user.displayName,
-    action,
-    targetName,
-    targetType,
-    timestamp: new Date().toISOString(),
-  });
+  const recordCloudActivity = useCallback(
+    (
+      action: ActivityLog['action'],
+      targetName: string,
+      targetType: ActivityLog['targetType']
+    ) => {
+      if (!user.uid) return;
+      const entry: ActivityLog = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        actorName: user.displayName,
+        action,
+        targetName,
+        targetType,
+        timestamp: new Date().toISOString(),
+      };
+      void appendUserActivityLog(user.uid, entry);
+    },
+    [user.uid, user.displayName]
+  );
 
   const totalUsedBytes = useMemo(
     () => calculateStorageBreakdown(allFiles, mediaAssets).totalBytes,
@@ -538,6 +778,31 @@ function AppContent() {
     [folders, allFiles, notes]
   );
 
+  const handleRetryMigration = async () => {
+    if (!isAuthenticated || !user.uid || migrationState.status === 'running') return;
+    setMigrationState({
+      uid: user.uid,
+      status: 'running',
+      warnings: [],
+      error: null,
+    });
+    const res = await migrateLocalWorkspaceToCloud(user.uid, { force: true });
+    if (activeSessionUidRef.current !== user.uid) return;
+    setMigrationState({
+      uid: user.uid,
+      status: res.status,
+      warnings: res.warnings,
+      error: res.error,
+    });
+    if (res.status === 'completed') {
+      pushToast('Cloud sync complete', 'All local items are synchronized with Firebase.', 'success');
+    } else if (res.status === 'partial') {
+      pushToast('Sync partially complete', res.warnings[0] || 'Some media uploads deferred.', 'warning');
+    } else if (res.error) {
+      pushToast('Cloud sync failed', res.error, 'error');
+    }
+  };
+
   const handleUploadCloudFile = async (params: UploadModalSubmitParams): Promise<void> => {
     if (!isAuthenticated || !user.uid) {
       throw new Error('You must be signed in before uploading files.');
@@ -554,14 +819,7 @@ function AppContent() {
       onTaskCreated: params.onTaskCreated,
     });
 
-    const logEntry = makeActivityEntry('uploaded', params.file.name, 'file');
-    setWorkspace((prev) => {
-      if (prev.uid !== user.uid) return prev;
-      return {
-        ...prev,
-        activityLogs: [logEntry, ...prev.activityLogs],
-      };
-    });
+    recordCloudActivity('uploaded', params.file.name, 'file');
 
     pushToast(
       'File uploaded',
@@ -570,47 +828,75 @@ function AppContent() {
     );
   };
 
-  const handleCreateDocument = (targetFolderId: string | null) => {
+  const handleCreateDocument = async (targetFolderId: string | null) => {
     if (!isAuthenticated || !user.uid) return;
-    const latest = workspaceRef.current;
-    if (latest.uid !== user.uid) return;
+    if (
+      targetFolderId !== null &&
+      !foldersRef.current.some(
+        (f) => f.id === targetFolderId && f.ownerId === user.uid && !f.isTrashed
+      )
+    ) {
+      pushToast('Unable to create document', 'Selected folder is invalid.', 'error');
+      return;
+    }
 
-    const result = createDocumentInWorkspace(latest, user.uid, user.displayName, {
+    const now = new Date().toISOString();
+    const docId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newDoc: DocumentRecord = {
+      id: docId,
+      ownerId: user.uid,
       folderId: targetFolderId,
-      quotaBytes: user.quotaBytes,
-    });
+      title: 'Untitled Document',
+      subtitle: '',
+      blocks: [
+        {
+          id: `blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: 'rich-text',
+          html: '<p></p>',
+        },
+      ],
+      isFavorite: false,
+      isTrashed: false,
+      trashedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
 
-    if (!result.ok) {
-      pushToast('Unable to create document', result.error, 'error');
+    const sizeBytes = computeDocumentByteSize(newDoc);
+    const currentUsed = calculateStorageBreakdown(filesRef.current, mediaAssetsRef.current).totalBytes;
+    if (currentUsed + sizeBytes > user.quotaBytes) {
+      pushToast('Quota exceeded', 'Free space before creating a document.', 'error');
       return;
     }
 
-    const persisted = saveUserWorkspace(user.uid, result.nextState);
-    if (!persisted.ok) {
-      pushToast('Unable to create document', persisted.error, 'error');
-      return;
+    try {
+      const saved = await saveUserDocument(user.uid, newDoc);
+      setDocuments((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
+      setCurrentFolderId(targetFolderId);
+      recordCloudActivity('created_document', saved.title, 'document');
+      navigateTo(`/files/doc/${encodeURIComponent(saved.id)}`);
+      pushToast('Document created', 'Ready to write and sync to Cloud Firestore.', 'success');
+    } catch (err) {
+      pushToast(
+        'Unable to create document',
+        err instanceof Error ? err.message : 'Cloud Firestore write failed.',
+        'error'
+      );
     }
-
-    const hydrated = { uid: user.uid, ...result.nextState };
-    workspaceRef.current = hydrated;
-    setWorkspace(hydrated);
-    setCurrentFolderId(targetFolderId);
-    navigateTo(`/files/doc/${encodeURIComponent(result.document.id)}`);
-    pushToast('Document created', 'Ready to write and autosave.', 'success');
   };
 
   const handleOpenDocument = useCallback(
     (documentId: string) => {
       if (!user.uid) return;
-      const doc = workspaceRef.current.documents.find(
+      const targetDoc = documentsRef.current.find(
         (d) => d.id === documentId && d.ownerId === user.uid && !d.isTrashed
       );
-      if (!doc) {
+      if (!targetDoc) {
         pushToast('Document unavailable', 'This document could not be opened.', 'error');
         return;
       }
-      setCurrentFolderId(doc.folderId);
-      navigateTo(`/files/doc/${encodeURIComponent(doc.id)}`);
+      setCurrentFolderId(targetDoc.folderId);
+      navigateTo(`/files/doc/${encodeURIComponent(targetDoc.id)}`);
     },
     [user.uid, navigateTo, pushToast]
   );
@@ -631,72 +917,108 @@ function AppContent() {
   );
 
   const handleSaveDocument = useCallback(
-    (payload: {
+    async (payload: {
       id: string;
       title: string;
       subtitle: string;
       folderId: string | null;
       blocks: DocumentBlock[];
       isFavorite?: boolean;
-    }): { ok: true; document: DocumentRecord } | { ok: false; error: string } => {
+    }): Promise<{ ok: true; document: DocumentRecord } | { ok: false; error: string }> => {
       if (!isAuthenticated || !user.uid) {
         return { ok: false, error: 'Authentication required.' };
       }
-      const latest = workspaceRef.current;
-      if (latest.uid !== user.uid) {
-        return { ok: false, error: 'Session mismatch. Please reload.' };
+
+      const existingDoc = documentsRef.current.find((d) => d.id === payload.id);
+      if (!existingDoc || existingDoc.ownerId !== user.uid) {
+        return { ok: false, error: 'Unauthorized or missing document.' };
       }
 
-      const result = updateDocumentInWorkspace(latest, user.uid, payload, user.quotaBytes);
-      if (!result.ok) {
-        return result;
+      if (
+        payload.folderId !== null &&
+        !foldersRef.current.some(
+          (f) => f.id === payload.folderId && f.ownerId === user.uid && !f.isTrashed
+        )
+      ) {
+        return { ok: false, error: 'Selected destination folder is invalid or unauthorized.' };
       }
 
-      const persisted = saveUserWorkspace(user.uid, result.nextState);
-      if (!persisted.ok) {
-        return { ok: false, error: persisted.error };
+      const cleanBlocks = sanitizeDocumentBlocks(payload.blocks);
+      const cleanTitle = payload.title.trim() || 'Untitled Document';
+      const now = new Date().toISOString();
+
+      const updatedDoc: DocumentRecord = {
+        ...existingDoc,
+        title: cleanTitle,
+        subtitle: payload.subtitle,
+        folderId: payload.folderId,
+        blocks:
+          cleanBlocks.length > 0
+            ? cleanBlocks
+            : [{ id: `blk-${Date.now()}`, type: 'rich-text', html: '<p></p>' }],
+        isFavorite: payload.isFavorite ?? existingDoc.isFavorite,
+        updatedAt: now,
+      };
+
+      const nextSize = computeDocumentByteSize(updatedDoc);
+      const prevSize = computeDocumentByteSize(existingDoc);
+      const currentTotal = calculateStorageBreakdown(filesRef.current, mediaAssetsRef.current).totalBytes;
+      if (nextSize - prevSize > 0 && currentTotal + (nextSize - prevSize) > user.quotaBytes) {
+        return { ok: false, error: 'Storage quota exceeded. Cannot save additional content.' };
       }
 
-      const hydrated = { uid: user.uid, ...result.nextState };
-      workspaceRef.current = hydrated;
-      setWorkspace(hydrated);
+      try {
+        const saved = await saveUserDocument(user.uid, updatedDoc);
+        const nextDocs = documentsRef.current.map((d) => (d.id === saved.id ? saved : d));
+        setDocuments(nextDocs);
 
-      for (const orphanId of result.orphanedAssetIds) {
-        void deleteMediaBlob(user.uid, orphanId);
+        // Clean up any media assets no longer referenced across all documents
+        const stillReferencedAssets = collectReferencedAssetIds(nextDocs, cloudFiles);
+        const stillReferencedPaths = collectReferencedStoragePaths(nextDocs);
+
+        for (const prevBlock of existingDoc.blocks) {
+          if (prevBlock.type === 'image') {
+            if (prevBlock.assetId && !stillReferencedAssets.has(prevBlock.assetId)) {
+              void deleteMediaBlob(user.uid, prevBlock.assetId);
+            }
+            if (prevBlock.storagePath && !stillReferencedPaths.has(prevBlock.storagePath)) {
+              void deleteUserStorageObjectIfOwned(user.uid, prevBlock.storagePath).catch(() => undefined);
+            }
+          }
+        }
+
+        return { ok: true, document: saved };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : 'Unable to save document to Cloud Firestore.',
+        };
       }
-
-      return { ok: true, document: result.document };
     },
-    [isAuthenticated, user.uid, user.quotaBytes]
+    [isAuthenticated, user.uid, user.quotaBytes, cloudFiles]
   );
 
   const handleRegisterMediaAsset = useCallback(
     (asset: MediaAssetRecord): { ok: true } | { ok: false; error: string } => {
-      if (!isAuthenticated || !user.uid) {
+      if (!isAuthenticated || !user.uid || asset.ownerId !== user.uid) {
         return { ok: false, error: 'Authentication required.' };
       }
-      const latest = workspaceRef.current;
-      if (latest.uid !== user.uid) {
-        return { ok: false, error: 'Session mismatch. Please reload.' };
+      const existing = mediaAssetsRef.current.some((a) => a.id === asset.id);
+      if (existing) {
+        return { ok: true };
       }
-
-      const result = registerDocumentMediaAsset(latest, user.uid, asset, user.quotaBytes);
-      if (!result.ok) return result;
-
-      const persisted = saveUserWorkspace(user.uid, result.nextState);
-      if (!persisted.ok) {
-        return { ok: false, error: persisted.error };
+      const currentTotal = calculateStorageBreakdown(filesRef.current, mediaAssetsRef.current).totalBytes;
+      if (currentTotal + asset.sizeBytes > user.quotaBytes) {
+        return { ok: false, error: 'Storage quota exceeded for image upload.' };
       }
-
-      const hydrated = { uid: user.uid, ...result.nextState };
-      workspaceRef.current = hydrated;
-      setWorkspace(hydrated);
+      setMediaAssets((prev) => [asset, ...prev]);
       return { ok: true };
     },
     [isAuthenticated, user.uid, user.quotaBytes]
   );
 
-  const handleCreateFolder = (name: string, parentId: string | null) => {
+  const handleCreateFolder = async (name: string, parentId: string | null) => {
     if (!isAuthenticated || !user.uid) return;
     const now = new Date().toISOString();
     const newFolder: FolderItem = {
@@ -711,19 +1033,22 @@ function AppContent() {
       createdAt: now,
       updatedAt: now,
     };
-    const logEntry = makeActivityEntry('created_folder', name, 'folder');
-    setWorkspace((prev) => {
-      if (prev.uid !== user.uid) return prev;
-      return {
-        ...prev,
-        folders: [newFolder, ...prev.folders],
-        activityLogs: [logEntry, ...prev.activityLogs],
-      };
-    });
-    pushToast('Folder created', `"${name}" added to your workspace.`, 'success');
+
+    try {
+      await saveUserFolder(user.uid, newFolder);
+      setFolders((prev) => [newFolder, ...prev.filter((f) => f.id !== newFolder.id)]);
+      recordCloudActivity('created_folder', name, 'folder');
+      pushToast('Folder created', `"${name}" saved to Cloud Firestore.`, 'success');
+    } catch (err) {
+      pushToast(
+        'Folder creation failed',
+        err instanceof Error ? err.message : 'Unable to save folder to Cloud Firestore.',
+        'error'
+      );
+    }
   };
 
-  const handleCreateNote = () => {
+  const handleCreateNote = async () => {
     if (!isAuthenticated || !user.uid) return;
     const now = new Date().toISOString();
     const newNote: NoteItem = {
@@ -739,30 +1064,39 @@ function AppContent() {
       createdAt: now,
       updatedAt: now,
     };
-    const logEntry = makeActivityEntry('edited_note', newNote.title, 'note');
-    setWorkspace((prev) => {
-      if (prev.uid !== user.uid) return prev;
-      return {
-        ...prev,
-        notes: [newNote, ...prev.notes],
-        activityLogs: [logEntry, ...prev.activityLogs],
-      };
-    });
-    setSelectedNoteId(newNote.id);
-    handleSelectView('notes');
-    pushToast('New note created', 'Added to your personal notes.', 'success');
+
+    try {
+      await saveUserNote(user.uid, newNote);
+      setNotes((prev) => [newNote, ...prev.filter((n) => n.id !== newNote.id)]);
+      recordCloudActivity('edited_note', newNote.title, 'note');
+      setSelectedNoteId(newNote.id);
+      handleSelectView('notes');
+      pushToast('New note created', 'Synced with Cloud Firestore.', 'success');
+    } catch (err) {
+      pushToast(
+        'Note creation failed',
+        err instanceof Error ? err.message : 'Unable to save note to Cloud Firestore.',
+        'error'
+      );
+    }
   };
 
   const handleUpdateNote = (
     noteId: string,
     updates: Partial<Pick<NoteItem, 'title' | 'content' | 'tags'>>
   ) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      notes: prev.notes.map((n) =>
-        n.id === noteId ? { ...n, ...updates, updatedAt: new Date().toISOString() } : n
-      ),
-    }));
+    if (!isAuthenticated || !user.uid) return;
+    const updatedAt = new Date().toISOString();
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, ...updates, updatedAt } : n))
+    );
+    void updateUserNote(user.uid, noteId, { ...updates, updatedAt }).catch((err) => {
+      pushToast(
+        'Note sync failed',
+        err instanceof Error ? err.message : 'Unable to save note changes to Cloud Firestore.',
+        'error'
+      );
+    });
   };
 
   const handleToggleFileFavorite = (fileId: string) => {
@@ -779,63 +1113,68 @@ function AppContent() {
       return;
     }
 
-    setWorkspace((prev) => {
-      const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
-      if (!target) return prev;
-      const nextFav = !target.isFavorite;
-      return {
-        ...prev,
-        files: prev.files.map((f) => (f.id === fileId ? { ...f, isFavorite: nextFav } : f)),
-        documents: target.documentId
-          ? prev.documents.map((d) =>
-              d.id === target.documentId ? { ...d, isFavorite: nextFav } : d
-            )
-          : prev.documents,
-      };
-    });
-    setPreviewFile((prev) =>
-      prev && prev.id === fileId ? { ...prev, isFavorite: !prev.isFavorite } : prev
-    );
+    const docFile = documentFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (docFile?.documentId) {
+      const targetDoc = documentsRef.current.find((d) => d.id === docFile.documentId);
+      if (!targetDoc) return;
+      const nextFav = !targetDoc.isFavorite;
+      void updateUserDocumentFields(user.uid, targetDoc.id, { isFavorite: nextFav }).catch((err) => {
+        pushToast(
+          'Update failed',
+          err instanceof Error ? err.message : 'Unable to update favorite status.',
+          'error'
+        );
+      });
+    }
   };
 
   const handleToggleDocumentFavorite = (documentId: string) => {
-    setWorkspace((prev) => {
-      const target = prev.documents.find((d) => d.id === documentId && d.ownerId === user.uid);
-      if (!target) return prev;
-      const nextFav = !target.isFavorite;
-      return {
-        ...prev,
-        documents: prev.documents.map((d) =>
-          d.id === documentId ? { ...d, isFavorite: nextFav } : d
-        ),
-        files: prev.files.map((f) =>
-          f.documentId === documentId ? { ...f, isFavorite: nextFav } : f
-        ),
-      };
+    const targetDoc = documentsRef.current.find(
+      (d) => d.id === documentId && d.ownerId === user.uid
+    );
+    if (!targetDoc) return;
+    void updateUserDocumentFields(user.uid, documentId, {
+      isFavorite: !targetDoc.isFavorite,
+    }).catch((err) => {
+      pushToast(
+        'Update failed',
+        err instanceof Error ? err.message : 'Unable to update favorite status.',
+        'error'
+      );
     });
   };
 
   const handleToggleFolderFavorite = (folderId: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      folders: prev.folders.map((f) =>
-        f.id === folderId ? { ...f, isFavorite: !f.isFavorite } : f
-      ),
-    }));
+    const target = foldersRef.current.find((f) => f.id === folderId && f.ownerId === user.uid);
+    if (!target) return;
+    void updateUserFolder(user.uid, folderId, { isFavorite: !target.isFavorite }).catch((err) => {
+      pushToast(
+        'Update failed',
+        err instanceof Error ? err.message : 'Unable to update folder favorite status.',
+        'error'
+      );
+    });
   };
 
   const handleToggleNoteFavorite = (noteId: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      notes: prev.notes.map((n) => (n.id === noteId ? { ...n, isFavorite: !n.isFavorite } : n)),
-    }));
+    const target = notesRef.current.find((n) => n.id === noteId && n.ownerId === user.uid);
+    if (!target) return;
+    void updateUserNote(user.uid, noteId, { isFavorite: !target.isFavorite }).catch((err) => {
+      pushToast(
+        'Update failed',
+        err instanceof Error ? err.message : 'Unable to update note favorite status.',
+        'error'
+      );
+    });
   };
 
   const handleRenameFile = (fileId: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+
     const cloudTarget = cloudFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
     if (cloudTarget) {
-      const trimmed = newName.trim();
-      if (!trimmed || trimmed === cloudTarget.name) return;
+      if (trimmed === cloudTarget.name) return;
       void updateUserCloudFileMetadata(user.uid, fileId, { name: trimmed })
         .then(() => {
           pushToast('Renamed', `Updated name to "${trimmed}".`, 'success');
@@ -850,33 +1189,24 @@ function AppContent() {
       return;
     }
 
-    const now = new Date().toISOString();
-    setWorkspace((prev) => {
-      const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
-      if (!target) return prev;
-
-      let nextDocuments = prev.documents;
-      let nextDocSize = target.sizeBytes;
-      if (target.kind === 'document' && target.documentId) {
-        nextDocuments = prev.documents.map((d) => {
-          if (d.id !== target.documentId) return d;
-          const updated = { ...d, title: newName, updatedAt: now };
-          nextDocSize = computeDocumentByteSize(updated);
-          return updated;
+    const docFile = documentFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (docFile?.documentId) {
+      if (trimmed === docFile.name) return;
+      void updateUserDocumentFields(user.uid, docFile.documentId, {
+        title: trimmed,
+        updatedAt: new Date().toISOString(),
+      })
+        .then(() => {
+          pushToast('Renamed', `Updated document title to "${trimmed}".`, 'success');
+        })
+        .catch((err) => {
+          pushToast(
+            'Rename failed',
+            err instanceof Error ? err.message : 'Unable to rename document.',
+            'error'
+          );
         });
-      }
-
-      return {
-        ...prev,
-        documents: nextDocuments,
-        files: prev.files.map((f) =>
-          f.id === fileId
-            ? { ...f, name: newName, sizeBytes: nextDocSize, updatedAt: now }
-            : f
-        ),
-      };
-    });
-    pushToast('Renamed', `Updated name to "${newName}".`, 'success');
+    }
   };
 
   const executeDeleteSingleCloudFile = async (file: FileItem): Promise<boolean> => {
@@ -888,12 +1218,7 @@ function AppContent() {
     try {
       await deleteUserCloudFile(file, user.uid);
       setPreviewFile((prev) => (prev?.id === file.id ? null : prev));
-      const logEntry = makeActivityEntry('deleted_permanently', file.name, 'file');
-      setWorkspace((prev) =>
-        prev.uid === user.uid
-          ? { ...prev, activityLogs: [logEntry, ...prev.activityLogs] }
-          : prev
-      );
+      recordCloudActivity('deleted_permanently', file.name, 'file');
       return true;
     } catch (err) {
       const message =
@@ -931,6 +1256,9 @@ function AppContent() {
       return;
     }
 
+    const docId = file.documentId;
+    if (!docId) return;
+
     setConfirmState({
       open: true,
       title: 'Move document to Recycle Bin?',
@@ -938,54 +1266,55 @@ function AppContent() {
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry('moved_to_bin', file.name, 'document');
-        setWorkspace((prev) => ({
-          ...prev,
-          files: prev.files.map((f) =>
-            f.id === file.id ? { ...f, isTrashed: true, trashedAt: now } : f
-          ),
-          documents: file.documentId
-            ? prev.documents.map((d) =>
-                d.id === file.documentId ? { ...d, isTrashed: true, trashedAt: now } : d
-              )
-            : prev.documents,
-          activityLogs: [logEntry, ...prev.activityLogs],
-        }));
-        pushToast('Moved to Recycle Bin', file.name, 'info');
+        void updateUserDocumentFields(user.uid, docId, {
+          isTrashed: true,
+          trashedAt: now,
+          updatedAt: now,
+        })
+          .then(() => {
+            recordCloudActivity('moved_to_bin', file.name, 'document');
+            pushToast('Moved to Recycle Bin', file.name, 'info');
+          })
+          .catch((err) => {
+            pushToast(
+              'Action failed',
+              err instanceof Error ? err.message : 'Unable to move document to Recycle Bin.',
+              'error'
+            );
+          });
       },
     });
   };
 
   const handleTrashDocumentById = (documentId: string) => {
-    const linkedFile = filesRef.current.find(
-      (f) => f.documentId === documentId && f.ownerId === user.uid
-    );
-    const doc = workspaceRef.current.documents.find(
+    const targetDoc = documentsRef.current.find(
       (d) => d.id === documentId && d.ownerId === user.uid
     );
-    if (!doc) return;
+    if (!targetDoc) return;
     setConfirmState({
       open: true,
       title: 'Move document to Recycle Bin?',
-      message: `"${doc.title}" will be moved to the Recycle Bin. You can restore it later from Recycle Bin.`,
+      message: `"${targetDoc.title}" will be moved to the Recycle Bin. You can restore it later from Recycle Bin.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry('moved_to_bin', doc.title, 'document');
-        setWorkspace((prev) => ({
-          ...prev,
-          files: linkedFile
-            ? prev.files.map((f) =>
-                f.id === linkedFile.id ? { ...f, isTrashed: true, trashedAt: now } : f
-              )
-            : prev.files,
-          documents: prev.documents.map((d) =>
-            d.id === documentId ? { ...d, isTrashed: true, trashedAt: now } : d
-          ),
-          activityLogs: [logEntry, ...prev.activityLogs],
-        }));
-        navigateTo('/files');
-        pushToast('Document moved to Recycle Bin', doc.title, 'info');
+        void updateUserDocumentFields(user.uid, documentId, {
+          isTrashed: true,
+          trashedAt: now,
+          updatedAt: now,
+        })
+          .then(() => {
+            recordCloudActivity('moved_to_bin', targetDoc.title, 'document');
+            navigateTo('/files');
+            pushToast('Document moved to Recycle Bin', targetDoc.title, 'info');
+          })
+          .catch((err) => {
+            pushToast(
+              'Action failed',
+              err instanceof Error ? err.message : 'Unable to move document to Recycle Bin.',
+              'error'
+            );
+          });
       },
     });
   };
@@ -998,18 +1327,25 @@ function AppContent() {
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry('moved_to_bin', folder.name, 'folder');
-        setWorkspace((prev) => ({
-          ...prev,
-          folders: prev.folders.map((f) =>
-            f.id === folder.id ? { ...f, isTrashed: true, trashedAt: now } : f
-          ),
-          activityLogs: [logEntry, ...prev.activityLogs],
-        }));
-        if (currentFolderId === folder.id) {
-          setCurrentFolderId(folder.parentId);
-        }
-        pushToast('Folder moved to Recycle Bin', folder.name, 'info');
+        void updateUserFolder(user.uid, folder.id, {
+          isTrashed: true,
+          trashedAt: now,
+          updatedAt: now,
+        })
+          .then(() => {
+            recordCloudActivity('moved_to_bin', folder.name, 'folder');
+            if (currentFolderId === folder.id) {
+              setCurrentFolderId(folder.parentId);
+            }
+            pushToast('Folder moved to Recycle Bin', folder.name, 'info');
+          })
+          .catch((err) => {
+            pushToast(
+              'Action failed',
+              err instanceof Error ? err.message : 'Unable to move folder to Recycle Bin.',
+              'error'
+            );
+          });
       },
     });
   };
@@ -1022,68 +1358,112 @@ function AppContent() {
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry('moved_to_bin', note.title, 'note');
-        setWorkspace((prev) => ({
-          ...prev,
-          notes: prev.notes.map((n) =>
-            n.id === note.id ? { ...n, isTrashed: true, trashedAt: now } : n
-          ),
-          activityLogs: [logEntry, ...prev.activityLogs],
-        }));
-        pushToast('Note moved to Recycle Bin', note.title, 'info');
+        void updateUserNote(user.uid, note.id, {
+          isTrashed: true,
+          trashedAt: now,
+          updatedAt: now,
+        })
+          .then(() => {
+            recordCloudActivity('moved_to_bin', note.title, 'note');
+            pushToast('Note moved to Recycle Bin', note.title, 'info');
+          })
+          .catch((err) => {
+            pushToast(
+              'Action failed',
+              err instanceof Error ? err.message : 'Unable to move note to Recycle Bin.',
+              'error'
+            );
+          });
       },
     });
   };
 
   const handleRestoreFolder = (folderId: string) => {
-    const target = folders.find((f) => f.id === folderId);
-    setWorkspace((prev) => ({
-      ...prev,
-      folders: prev.folders.map((f) =>
-        f.id === folderId ? { ...f, isTrashed: false, trashedAt: null } : f
-      ),
-      activityLogs: target
-        ? [makeActivityEntry('restored', target.name, 'folder'), ...prev.activityLogs]
-        : prev.activityLogs,
-    }));
-    if (target) {
-      pushToast('Folder restored', target.name, 'success');
-    }
+    const target = foldersRef.current.find((f) => f.id === folderId && f.ownerId === user.uid);
+    if (!target) return;
+    void updateUserFolder(user.uid, folderId, {
+      isTrashed: false,
+      trashedAt: null,
+      updatedAt: new Date().toISOString(),
+    })
+      .then(() => {
+        recordCloudActivity('restored', target.name, 'folder');
+        pushToast('Folder restored', target.name, 'success');
+      })
+      .catch((err) => {
+        pushToast(
+          'Restore failed',
+          err instanceof Error ? err.message : 'Unable to restore folder.',
+          'error'
+        );
+      });
   };
 
   const handleRestoreFile = (fileId: string) => {
-    const target = files.find((f) => f.id === fileId && f.ownerId === user.uid);
-    if (!target) return;
-    setWorkspace((prev) => ({
-      ...prev,
-      files: prev.files.map((f) =>
-        f.id === fileId ? { ...f, isTrashed: false, trashedAt: null } : f
-      ),
-      documents: target.documentId
-        ? prev.documents.map((d) =>
-            d.id === target.documentId ? { ...d, isTrashed: false, trashedAt: null } : d
-          )
-        : prev.documents,
-      activityLogs: [makeActivityEntry('restored', target.name, 'file'), ...prev.activityLogs],
-    }));
-    pushToast('Restored', target.name, 'success');
+    const target = documentFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (!target?.documentId) return;
+    void updateUserDocumentFields(user.uid, target.documentId, {
+      isTrashed: false,
+      trashedAt: null,
+      updatedAt: new Date().toISOString(),
+    })
+      .then(() => {
+        recordCloudActivity('restored', target.name, 'document');
+        pushToast('Restored', target.name, 'success');
+      })
+      .catch((err) => {
+        pushToast(
+          'Restore failed',
+          err instanceof Error ? err.message : 'Unable to restore document.',
+          'error'
+        );
+      });
   };
 
   const handleRestoreNote = (noteId: string) => {
-    const target = notes.find((n) => n.id === noteId);
-    setWorkspace((prev) => ({
-      ...prev,
-      notes: prev.notes.map((n) =>
-        n.id === noteId ? { ...n, isTrashed: false, trashedAt: null } : n
-      ),
-      activityLogs: target
-        ? [makeActivityEntry('restored', target.title, 'note'), ...prev.activityLogs]
-        : prev.activityLogs,
-    }));
-    if (target) {
-      pushToast('Note restored', target.title, 'success');
-    }
+    const target = notesRef.current.find((n) => n.id === noteId && n.ownerId === user.uid);
+    if (!target) return;
+    void updateUserNote(user.uid, noteId, {
+      isTrashed: false,
+      trashedAt: null,
+      updatedAt: new Date().toISOString(),
+    })
+      .then(() => {
+        recordCloudActivity('restored', target.title, 'note');
+        pushToast('Note restored', target.title, 'success');
+      })
+      .catch((err) => {
+        pushToast(
+          'Restore failed',
+          err instanceof Error ? err.message : 'Unable to restore note.',
+          'error'
+        );
+      });
   };
+
+  const cleanupDeletedDocumentMedia = useCallback(
+    async (deletedDocs: DocumentRecord[]) => {
+      if (!user.uid || deletedDocs.length === 0) return;
+      const deletedDocIdSet = new Set(deletedDocs.map((d) => d.id));
+      const remainingDocs = documentsRef.current.filter((d) => !deletedDocIdSet.has(d.id));
+      const stillReferencedAssets = collectReferencedAssetIds(remainingDocs, cloudFiles);
+      const stillReferencedPaths = collectReferencedStoragePaths(remainingDocs);
+
+      for (const d of deletedDocs) {
+        for (const block of d.blocks) {
+          if (block.type === 'image') {
+            if (block.assetId && !stillReferencedAssets.has(block.assetId)) {
+              void deleteMediaBlob(user.uid, block.assetId);
+            }
+            if (block.storagePath && !stillReferencedPaths.has(block.storagePath)) {
+              await deleteUserStorageObjectIfOwned(user.uid, block.storagePath).catch(() => undefined);
+            }
+          }
+        }
+      }
+    },
+    [user.uid, cloudFiles]
+  );
 
   const requestDeleteForever = (
     kind: 'folder' | 'file' | 'note',
@@ -1096,37 +1476,43 @@ function AppContent() {
       message: `"${name}" will be permanently removed and cannot be recovered.`,
       confirmLabel: 'Delete Forever',
       onConfirm: () => {
-        if (kind === 'file') {
-          const result = bulkDeleteFilesPermanentlyInWorkspace(
-            workspaceRef.current,
-            user.uid,
-            user.displayName,
-            [id]
-          );
-          if (!result.ok && result.deletedFiles.length === 0) {
-            pushToast('Delete failed', result.error || 'Unauthorized item.', 'error');
-            return;
-          }
-          revokeFileObjectUrls(result.deletedFiles);
-          const hydrated = { uid: user.uid, ...result.nextState };
-          workspaceRef.current = hydrated;
-          setWorkspace(hydrated);
+        void (async () => {
+          try {
+            if (kind === 'file') {
+              const targetFile = documentFiles.find((f) => f.id === id && f.ownerId === user.uid);
+              const docId = targetFile?.documentId || id;
+              const targetDoc = documentsRef.current.find(
+                (d) => d.id === docId && d.ownerId === user.uid
+              );
+              if (!targetDoc) {
+                pushToast('Delete failed', 'Document not found or unauthorized.', 'error');
+                return;
+              }
+              await deleteUserDocumentForever(user.uid, docId);
+              await cleanupDeletedDocumentMedia([targetDoc]);
+              recordCloudActivity('deleted_permanently', name, 'document');
+              pushToast('Permanently deleted', name, 'info');
+              return;
+            }
 
-          for (const deleted of result.deletedFiles) {
-            void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
+            if (kind === 'folder') {
+              await deleteUserFolderForever(user.uid, id);
+              recordCloudActivity('deleted_permanently', name, 'folder');
+              pushToast('Permanently deleted', name, 'info');
+              return;
+            }
+
+            await deleteUserNoteForever(user.uid, id);
+            recordCloudActivity('deleted_permanently', name, 'note');
+            pushToast('Permanently deleted', name, 'info');
+          } catch (err) {
+            pushToast(
+              'Delete failed',
+              err instanceof Error ? err.message : 'Unable to delete item from Cloud Firestore.',
+              'error'
+            );
           }
-          for (const orphanId of result.orphanedAssetIds) {
-            void deleteMediaBlob(user.uid, orphanId);
-          }
-          pushToast('Permanently deleted', name, 'info');
-          return;
-        }
-        setWorkspace((prev) => ({
-          ...prev,
-          folders: kind === 'folder' ? prev.folders.filter((f) => f.id !== id) : prev.folders,
-          notes: kind === 'note' ? prev.notes.filter((n) => n.id !== id) : prev.notes,
-        }));
-        pushToast('Permanently deleted', name, 'info');
+        })();
       },
     });
   };
@@ -1138,35 +1524,30 @@ function AppContent() {
       message: 'All items currently in the Recycle Bin will be permanently deleted and their storage freed.',
       confirmLabel: 'Empty Bin',
       onConfirm: () => {
-        const trashedFiles = filesRef.current.filter((f) => f.isTrashed && f.ownerId === user.uid);
-        const trashedDocIds = new Set(
-          trashedFiles.map((f) => f.documentId).filter((d): d is string => Boolean(d))
-        );
-        revokeFileObjectUrls(trashedFiles);
+        void (async () => {
+          const trashedFolders = foldersRef.current.filter((f) => f.isTrashed && f.ownerId === user.uid);
+          const trashedDocs = documentsRef.current.filter((d) => d.isTrashed && d.ownerId === user.uid);
+          const trashedNotes = notesRef.current.filter((n) => n.isTrashed && n.ownerId === user.uid);
 
-        setWorkspace((prev) => {
-          const preliminary: WorkspaceState = {
-            ...prev,
-            folders: prev.folders.filter((f) => !f.isTrashed),
-            files: prev.files.filter((f) => !f.isTrashed),
-            documents: prev.documents.filter((d) => !d.isTrashed && !trashedDocIds.has(d.id)),
-            notes: prev.notes.filter((n) => !n.isTrashed),
-          };
-          const orphanedIds = collectOrphanedMediaAssetIds(preliminary);
-          const orphanedSet = new Set(orphanedIds);
-          for (const file of trashedFiles) {
-            void deleteMediaBlob(user.uid, file.mediaAssetId || file.id);
+          try {
+            await Promise.all([
+              ...trashedFolders.map((f) => deleteUserFolderForever(user.uid, f.id)),
+              ...trashedNotes.map((n) => deleteUserNoteForever(user.uid, n.id)),
+              batchDeleteUserDocumentsForever(
+                user.uid,
+                trashedDocs.map((d) => d.id)
+              ),
+            ]);
+            await cleanupDeletedDocumentMedia(trashedDocs);
+            pushToast('Recycle Bin emptied', undefined, 'success');
+          } catch (err) {
+            pushToast(
+              'Empty Recycle Bin failed',
+              err instanceof Error ? err.message : 'Unable to delete some items.',
+              'error'
+            );
           }
-          for (const orphanId of orphanedIds) {
-            void deleteMediaBlob(user.uid, orphanId);
-          }
-          return {
-            ...prev,
-            ...preliminary,
-            mediaAssets: prev.mediaAssets.filter((a) => !orphanedSet.has(a.id)),
-          };
-        });
-        pushToast('Recycle Bin emptied', undefined, 'success');
+        })();
       },
     });
   };
@@ -1190,14 +1571,14 @@ function AppContent() {
     }
 
     if (file.kind === 'document' && file.documentId) {
-      const doc = workspaceRef.current.documents.find(
+      const targetDoc = documentsRef.current.find(
         (d) => d.id === file.documentId && d.ownerId === user.uid
       );
-      if (!doc) {
+      if (!targetDoc) {
         return { ok: false, reason: `Document data missing for "${file.name}".` };
       }
-      const md = exportDocumentAsMarkdown(doc);
-      const safeName = `${doc.title.replace(/[^a-z0-9-_ ]/gi, '').trim() || 'document'}.md`;
+      const md = exportDocumentAsMarkdown(targetDoc);
+      const safeName = `${targetDoc.title.replace(/[^a-z0-9-_ ]/gi, '').trim() || 'document'}.md`;
       triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), safeName);
       return { ok: true };
     }
@@ -1286,31 +1667,41 @@ function AppContent() {
     const selectedIds = Array.from(new Set(moveTargetFileIds));
     setMoveTargetFileIds(null);
 
+    if (
+      destinationFolderId !== null &&
+      !foldersRef.current.some(
+        (f) => f.id === destinationFolderId && f.ownerId === user.uid && !f.isTrashed
+      )
+    ) {
+      pushToast('Move failed', 'Selected destination folder is invalid.', 'error');
+      return;
+    }
+
     const cloudTargets = cloudFiles.filter(
       (f) => selectedIds.includes(f.id) && f.ownerId === user.uid
     );
-    const cloudIdSet = new Set(cloudTargets.map((f) => f.id));
-    const docTargetIds = selectedIds.filter((id) => !cloudIdSet.has(id));
+    const docTargets = documentFiles.filter(
+      (f) => selectedIds.includes(f.id) && f.ownerId === user.uid && !f.isTrashed && f.documentId
+    );
 
     let movedCount = 0;
     let rejectedCount = 0;
     let firstError: string | undefined;
 
-    if (docTargetIds.length > 0) {
-      const result = bulkMoveFilesInWorkspace(
-        workspaceRef.current,
-        user.uid,
-        user.displayName,
-        docTargetIds,
-        destinationFolderId
-      );
-      movedCount += result.movedCount;
-      rejectedCount += result.rejectedCount;
-      firstError = result.error;
-      if (result.movedCount > 0) {
-        const hydrated = { uid: user.uid, ...result.nextState };
-        workspaceRef.current = hydrated;
-        setWorkspace(hydrated);
+    if (docTargets.length > 0) {
+      const now = new Date().toISOString();
+      try {
+        await batchUpdateUserDocuments(
+          user.uid,
+          docTargets.map((item) => ({
+            documentId: item.documentId as string,
+            patch: { folderId: destinationFolderId, updatedAt: now },
+          }))
+        );
+        movedCount += docTargets.length;
+      } catch (err) {
+        rejectedCount += docTargets.length;
+        firstError = err instanceof Error ? err.message : 'Unable to move documents.';
       }
     }
 
@@ -1338,6 +1729,12 @@ function AppContent() {
       return;
     }
 
+    recordCloudActivity(
+      'moved',
+      `${movedCount} ${movedCount === 1 ? 'item' : 'items'}`,
+      'file'
+    );
+
     if (rejectedCount > 0) {
       pushToast(
         `Moved ${movedCount} items`,
@@ -1354,38 +1751,45 @@ function AppContent() {
   };
 
   const handleBulkTrashFiles = (fileIds: string[]) => {
-    const docIds = fileIds.filter((id) => {
-      const match = filesRef.current.find((f) => f.id === id);
-      return match?.kind === 'document';
-    });
-    if (docIds.length === 0) return;
+    const docItems = documentFiles.filter(
+      (f) => fileIds.includes(f.id) && f.ownerId === user.uid && !f.isTrashed && f.documentId
+    );
+    if (docItems.length === 0) return;
 
-    const count = docIds.length;
+    const count = docItems.length;
     setConfirmState({
       open: true,
       title: `Move ${count} ${count === 1 ? 'document' : 'documents'} to Recycle Bin?`,
       message: `${count} selected ${count === 1 ? 'document' : 'documents'} will be moved to the Recycle Bin. You can restore them later; storage remains counted until permanently deleted.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
-        const result = bulkTrashFilesInWorkspace(
-          workspaceRef.current,
+        const now = new Date().toISOString();
+        void batchUpdateUserDocuments(
           user.uid,
-          user.displayName,
-          docIds
-        );
-        if (result.trashedCount === 0) {
-          pushToast('Action failed', result.error || 'No authorized documents selected.', 'error');
-          return;
-        }
-        const hydrated = { uid: user.uid, ...result.nextState };
-        workspaceRef.current = hydrated;
-        setWorkspace(hydrated);
-
-        pushToast(
-          `Moved ${result.trashedCount} ${result.trashedCount === 1 ? 'document' : 'documents'} to Recycle Bin`,
-          undefined,
-          'info'
-        );
+          docItems.map((item) => ({
+            documentId: item.documentId as string,
+            patch: { isTrashed: true, trashedAt: now, updatedAt: now },
+          }))
+        )
+          .then(() => {
+            recordCloudActivity(
+              'moved_to_bin',
+              `${count} ${count === 1 ? 'document' : 'documents'}`,
+              'document'
+            );
+            pushToast(
+              `Moved ${count} ${count === 1 ? 'document' : 'documents'} to Recycle Bin`,
+              undefined,
+              'info'
+            );
+          })
+          .catch((err) => {
+            pushToast(
+              'Action failed',
+              err instanceof Error ? err.message : 'Unable to move documents to Recycle Bin.',
+              'error'
+            );
+          });
       },
     });
   };
@@ -1405,33 +1809,22 @@ function AppContent() {
           const cloudTargets = cloudFiles.filter(
             (f) => uniqueIds.includes(f.id) && f.ownerId === user.uid
           );
-          const cloudIdSet = new Set(cloudTargets.map((f) => f.id));
-          const docIds = uniqueIds.filter((id) => !cloudIdSet.has(id));
+          const docItems = documentFiles.filter(
+            (f) => uniqueIds.includes(f.id) && f.ownerId === user.uid && f.documentId
+          );
 
           let deletedCount = 0;
           let failedCount = 0;
 
-          if (docIds.length > 0) {
-            const result = bulkDeleteFilesPermanentlyInWorkspace(
-              workspaceRef.current,
-              user.uid,
-              user.displayName,
-              docIds
-            );
-            deletedCount += result.deletedFiles.length;
-            failedCount += result.rejectedCount;
-            if (result.deletedFiles.length > 0) {
-              revokeFileObjectUrls(result.deletedFiles);
-              const hydrated = { uid: user.uid, ...result.nextState };
-              workspaceRef.current = hydrated;
-              setWorkspace(hydrated);
-
-              for (const deleted of result.deletedFiles) {
-                void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
-              }
-              for (const orphanId of result.orphanedAssetIds) {
-                void deleteMediaBlob(user.uid, orphanId);
-              }
+          if (docItems.length > 0) {
+            const docIds = docItems.map((f) => f.documentId as string);
+            const targetDocs = documentsRef.current.filter((d) => docIds.includes(d.id));
+            try {
+              await batchDeleteUserDocumentsForever(user.uid, docIds);
+              await cleanupDeletedDocumentMedia(targetDocs);
+              deletedCount += docIds.length;
+            } catch {
+              failedCount += docIds.length;
             }
           }
 
@@ -1472,10 +1865,9 @@ function AppContent() {
       message: `Recipients using "${target?.recipientLabel ?? 'this link'}" will immediately lose access.`,
       confirmLabel: 'Revoke Access',
       onConfirm: () => {
-        setWorkspace((prev) => ({
-          ...prev,
-          shares: prev.shares.map((s) => (s.id === shareId ? { ...s, revoked: true } : s)),
-        }));
+        setShares((prev) =>
+          prev.map((s) => (s.id === shareId ? { ...s, revoked: true } : s))
+        );
         pushToast('Share revoked', target?.resourceName, 'info');
       },
     });
@@ -1485,7 +1877,7 @@ function AppContent() {
     async (
       payload: OnboardingSubmissionPayload | ProfileUpdatePayload
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!isAuthenticated || !firebaseUser || workspaceRef.current.uid !== firebaseUser.uid) {
+      if (!isAuthenticated || !firebaseUser || activeSessionUidRef.current !== firebaseUser.uid) {
         return { ok: false, error: 'Your session is not active. Please sign in again.' };
       }
 
@@ -1505,29 +1897,50 @@ function AppContent() {
       if (!usesRes.ok) return usesRes;
 
       const uid = firebaseUser.uid;
+      const existingProfile = accountProfileRef.current;
 
       try {
         if (firebaseUser.displayName !== nameRes.value) {
           await updateUserDisplayName(nameRes.value);
         }
 
-        let hasCustomAvatar = Boolean(workspaceRef.current.accountProfile?.hasCustomAvatar);
+        let hasCustomAvatar = Boolean(existingProfile?.hasCustomAvatar);
+        let customAvatarUrlNext = existingProfile?.customAvatarUrl;
+        let customAvatarStoragePathNext = existingProfile?.customAvatarStoragePath;
+
         if (payload.avatarFile) {
+          const uploadedAvatar = await uploadUserProfileAvatar(uid, payload.avatarFile);
           await saveMediaBlob(uid, PROFILE_AVATAR_ASSET_ID, payload.avatarFile, {
             name: payload.avatarFile.name,
             mimeType: payload.avatarFile.type,
             sizeBytes: payload.avatarFile.size,
           });
+          if (
+            customAvatarStoragePathNext &&
+            customAvatarStoragePathNext !== uploadedAvatar.storagePath
+          ) {
+            void deleteUserStorageObjectIfOwned(uid, customAvatarStoragePathNext).catch(
+              () => undefined
+            );
+          }
           hasCustomAvatar = true;
+          customAvatarUrlNext = uploadedAvatar.downloadURL;
+          customAvatarStoragePathNext = uploadedAvatar.storagePath;
           setAvatarVersion((v) => v + 1);
         } else if (payload.removeCustomAvatar) {
+          if (customAvatarStoragePathNext) {
+            void deleteUserStorageObjectIfOwned(uid, customAvatarStoragePathNext).catch(
+              () => undefined
+            );
+          }
           await deleteMediaBlob(uid, PROFILE_AVATAR_ASSET_ID);
           hasCustomAvatar = false;
+          customAvatarUrlNext = undefined;
+          customAvatarStoragePathNext = undefined;
           setAvatarVersion((v) => v + 1);
         }
 
         const now = new Date().toISOString();
-        const existingProfile = workspaceRef.current.accountProfile;
         const nextProfile: AccountOnboardingProfile = {
           ownerId: uid,
           onboardingCompleted: true,
@@ -1535,6 +1948,10 @@ function AppContent() {
           fullName: nameRes.value,
           dateOfBirth: dobRes.value,
           hasCustomAvatar,
+          ...(customAvatarUrlNext ? { customAvatarUrl: customAvatarUrlNext } : {}),
+          ...(customAvatarStoragePathNext
+            ? { customAvatarStoragePath: customAvatarStoragePathNext }
+            : {}),
           userCategory: catRes.value,
           occupation: occRes.value,
           occupationCustom: occRes.custom,
@@ -1543,31 +1960,8 @@ function AppContent() {
           updatedAt: now,
         };
 
-        const latest = workspaceRef.current;
-        const nextWorkspaceState: WorkspaceState = {
-          accountProfile: nextProfile,
-          folders: latest.folders,
-          files: latest.files,
-          documents: latest.documents,
-          mediaAssets: latest.mediaAssets,
-          notes: latest.notes,
-          shares: latest.shares,
-          activityLogs: latest.activityLogs,
-        };
-
-        const persisted = saveUserWorkspace(uid, nextWorkspaceState);
-        if (!persisted.ok) {
-          return {
-            ok: false,
-            error:
-              persisted.error ||
-              'Unable to save your profile details locally. Please try again.',
-          };
-        }
-
-        const hydrated = { uid, ...nextWorkspaceState };
-        workspaceRef.current = hydrated;
-        setWorkspace(hydrated);
+        await saveUserAccountProfile(uid, nextProfile);
+        setAccountProfile(nextProfile);
         return { ok: true };
       } catch (err) {
         return {
@@ -1575,7 +1969,7 @@ function AppContent() {
           error:
             err instanceof Error
               ? err.message
-              : 'Unable to save your profile right now. Please try again.',
+              : 'Unable to save your profile to Cloud Firestore. Please try again.',
         };
       }
     },
@@ -1606,7 +2000,7 @@ function AppContent() {
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
       const result = await saveOnboardingAndProfile(payload);
       if (result.ok) {
-        pushToast('Profile updated', 'Your personal details have been saved.', 'success');
+        pushToast('Profile updated', 'Your personal details have been saved to Cloud Firestore.', 'success');
       }
       return result;
     },
@@ -1623,8 +2017,16 @@ function AppContent() {
         return null;
       });
       await logout();
+      setSessionUid(null);
+      setAccountProfile(null);
+      setProfileResolved(false);
+      setFolders([]);
+      setNotes([]);
+      setDocuments([]);
+      setActivityLogs([]);
       setCloudFiles([]);
       setCloudFilesError(null);
+      setCloudWorkspaceError(null);
       setCloudFilesLoading(false);
       setUploadModalOpen(false);
       setUploadModalInitialFile(null);
@@ -1707,7 +2109,7 @@ function AppContent() {
     );
   }
 
-  // 3. Wait until per-UID workspace & onboarding state has loaded before rendering onboarding or dashboard
+  // 3. Wait until per-UID Cloud Firestore profile & migration check have resolved
   if (!isWorkspaceReady) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1733,7 +2135,7 @@ function AppContent() {
         </div>
         <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
           <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
-          <span>Loading your workspace...</span>
+          <span>Syncing your cloud workspace...</span>
         </div>
       </div>
     );
@@ -1779,6 +2181,11 @@ function AppContent() {
     );
   }
 
+  const syncIssueMessage =
+    cloudWorkspaceError ||
+    migrationState.error ||
+    (migrationState.status === 'partial' ? migrationState.warnings[0] || null : null);
+
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Sidebar
@@ -1808,6 +2215,26 @@ function AppContent() {
         />
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {syncIssueMessage && (
+            <div
+              role="alert"
+              className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{syncIssueMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRetryMigration()}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Retry Cloud Sync</span>
+              </button>
+            </div>
+          )}
+
           {activeView === 'dashboard' && (
             <DashboardView
               user={user}
@@ -1827,7 +2254,7 @@ function AppContent() {
               onToggleFileFavorite={handleToggleFileFavorite}
               onTriggerUpload={() => openUploadModal(null)}
               onTriggerNewFolder={() => setNewFolderModalOpen(true)}
-              onTriggerNewNote={handleCreateNote}
+              onTriggerNewNote={() => void handleCreateNote()}
             />
           )}
 
@@ -1854,13 +2281,13 @@ function AppContent() {
                 searchQuery={searchQuery}
                 onOpenFilePreview={setPreviewFile}
                 onOpenDocument={handleOpenDocument}
-                onCreateDocument={handleCreateDocument}
+                onCreateDocument={(folderId) => void handleCreateDocument(folderId)}
                 onToggleFileFavorite={handleToggleFileFavorite}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onTrashFile={requestTrashFile}
                 onTrashFolder={requestTrashFolder}
                 onRenameFile={handleRenameFile}
-                onCreateFolder={handleCreateFolder}
+                onCreateFolder={(name, parentId) => void handleCreateFolder(name, parentId)}
                 onOpenUploadModal={openUploadModal}
                 isLoadingFiles={cloudFilesLoading}
                 filesError={cloudFilesError}
@@ -1879,7 +2306,7 @@ function AppContent() {
               notes={notes}
               selectedNoteId={selectedNoteId}
               onSelectNote={setSelectedNoteId}
-              onCreateNote={handleCreateNote}
+              onCreateNote={() => void handleCreateNote()}
               onUpdateNote={handleUpdateNote}
               onToggleFavorite={handleToggleNoteFavorite}
               onTrashNote={requestTrashNote}
@@ -1982,7 +2409,7 @@ function AppContent() {
             e.preventDefault();
             const trimmed = newFolderName.trim();
             if (!trimmed) return;
-            handleCreateFolder(trimmed, currentFolderId);
+            void handleCreateFolder(trimmed, currentFolderId);
             setNewFolderName('');
             setNewFolderModalOpen(false);
             handleSelectView('files');

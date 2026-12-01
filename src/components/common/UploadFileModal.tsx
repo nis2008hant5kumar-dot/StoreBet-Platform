@@ -49,6 +49,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeTaskRef = useRef<UploadTask | null>(null);
   const submittingRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedFolderId, setSelectedFolderId] = useState<string>('');
@@ -88,21 +89,53 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
   }, [activeFolders]);
 
   useEffect(() => {
-    if (!open) return;
-    setSelectedFile(initialFile ?? null);
-    setSelectedFolderId(
-      initialFolderId && activeFolders.some((f) => f.id === initialFolderId)
-        ? initialFolderId
-        : ''
-    );
-    setProgress(0);
-    setPhase('uploading');
-    setErrorMessage(null);
-    setIsDragging(false);
-    setIsUploading(false);
-    submittingRef.current = false;
-    activeTaskRef.current = null;
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+
+    if (!open) {
+      if (wasOpen && activeTaskRef.current) {
+        try {
+          activeTaskRef.current.cancel();
+        } catch {
+          // Ignore already-finished upload task
+        }
+        activeTaskRef.current = null;
+        submittingRef.current = false;
+        setIsUploading(false);
+      }
+      return;
+    }
+
+    if (!wasOpen) {
+      setSelectedFile(initialFile ?? null);
+      setSelectedFolderId(
+        initialFolderId && activeFolders.some((f) => f.id === initialFolderId)
+          ? initialFolderId
+          : ''
+      );
+      setProgress(0);
+      setPhase('uploading');
+      setErrorMessage(null);
+      setIsDragging(false);
+      setIsUploading(false);
+      submittingRef.current = false;
+      activeTaskRef.current = null;
+    }
   }, [open, initialFolderId, initialFile, activeFolders]);
+
+  useEffect(() => {
+    if (!isAuthenticated && isUploading && activeTaskRef.current) {
+      try {
+        activeTaskRef.current.cancel();
+      } catch {
+        // Ignore cancel failure
+      }
+      activeTaskRef.current = null;
+      submittingRef.current = false;
+      setIsUploading(false);
+      setErrorMessage('Upload canceled because your authentication session ended.');
+    }
+  }, [isAuthenticated, isUploading]);
 
   const validateCandidateFile = (candidate: File | null): string | null => {
     if (!isAuthenticated) {

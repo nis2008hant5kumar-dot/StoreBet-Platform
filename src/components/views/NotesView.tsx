@@ -186,8 +186,8 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   <span>
                     {saveState === 'saving'
-                      ? 'Saving draft...'
-                      : 'Saved to your personal workspace'}
+                      ? 'Saving to cloud...'
+                      : 'Saved to Cloud Firestore'}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{wordCount} words</span>

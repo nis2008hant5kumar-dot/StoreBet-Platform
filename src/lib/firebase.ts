@@ -21,6 +21,9 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+// Prevent Firebase Storage SDK from retrying failed/404 bucket requests for 10 minutes silently
+storage.maxUploadRetryTime = 25000;
+storage.maxOperationRetryTime = 15000;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');
 googleProvider.addScope('profile');

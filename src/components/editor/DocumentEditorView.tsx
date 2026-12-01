@@ -49,6 +49,10 @@ import {
   saveMediaBlob,
   validateDocumentImageFile,
 } from '../../utils/mediaStore';
+import {
+  resolveOwnedStorageDownloadUrl,
+  uploadDocumentImageAsset,
+} from '../../services/cloudFilesService';
 import { escapeHtml, sanitizeRichHtml, sanitizeWebUrl } from '../../utils/sanitize';
 import { exportDocumentAsMarkdown } from '../../utils/workspaceOperations';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -70,7 +74,10 @@ interface DocumentEditorViewProps {
     folderId: string | null;
     blocks: DocumentBlock[];
     isFavorite?: boolean;
-  }) => { ok: true; document: DocumentRecord } | { ok: false; error: string };
+  }) =>
+    | Promise<{ ok: true; document: DocumentRecord } | { ok: false; error: string }>
+    | { ok: true; document: DocumentRecord }
+    | { ok: false; error: string };
   onRegisterMediaAsset: (
     asset: MediaAssetRecord
   ) => { ok: true } | { ok: false; error: string };
@@ -127,6 +134,13 @@ const InlineImageCard: React.FC<InlineImageCardProps> = ({
     setLoadError(false);
 
     const resolveImage = async () => {
+      const safeBlockUrl = sanitizeWebUrl(block.downloadURL);
+      if (safeBlockUrl) {
+        setImageUrl(safeBlockUrl);
+        setLoading(false);
+        return;
+      }
+
       const blob = await loadMediaBlob(uid, block.assetId);
       if (!active) return;
 
@@ -140,10 +154,21 @@ const InlineImageCard: React.FC<InlineImageCardProps> = ({
       const matchingFile = authorizedImages.find(
         (f) => f.mediaAssetId === block.assetId || f.id === block.assetId
       );
-      if (matchingFile?.thumbnailUrl) {
-        setImageUrl(matchingFile.thumbnailUrl);
+      const safeFileUrl = sanitizeWebUrl(matchingFile?.downloadURL || matchingFile?.thumbnailUrl);
+      if (safeFileUrl) {
+        setImageUrl(safeFileUrl);
         setLoading(false);
         return;
+      }
+
+      if (block.storagePath) {
+        const freshUrl = await resolveOwnedStorageDownloadUrl(uid, block.storagePath);
+        if (!active) return;
+        if (freshUrl) {
+          setImageUrl(freshUrl);
+          setLoading(false);
+          return;
+        }
       }
 
       setImageUrl(null);
@@ -159,7 +184,7 @@ const InlineImageCard: React.FC<InlineImageCardProps> = ({
         URL.revokeObjectURL(createdObjectUrl);
       }
     };
-  }, [uid, block.assetId, authorizedImages]);
+  }, [uid, block.assetId, block.downloadURL, block.storagePath, authorizedImages]);
 
   const alignClass =
     block.align === 'left'
@@ -626,7 +651,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   const savedRangeRef = useRef<Range | null>(null);
   const mountedDocIdRef = useRef<string>(doc.id);
 
-  // Sync only when opening a different document
+  // Sync when opening a different document, or when remote Firestore update arrives while clean
   useEffect(() => {
     if (mountedDocIdRef.current !== doc.id) {
       mountedDocIdRef.current = doc.id;
@@ -650,8 +675,28 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       setLastSavedAt(doc.updatedAt);
       activeRichBlockIdRef.current =
         doc.blocks.find((b) => b.type === 'rich-text')?.id ?? null;
+      return;
     }
-  }, [doc]);
+
+    if (
+      saveStatus === 'saved' &&
+      latestRevisionRef.current === savedRevisionRef.current &&
+      doc.updatedAt !== lastSavedAt
+    ) {
+      setTitle(doc.title);
+      setSubtitle(doc.subtitle);
+      setFolderId(doc.folderId);
+      setBlocks(doc.blocks);
+      setSyncVersion((v) => v + 1);
+      latestSnapshotRef.current = {
+        title: doc.title,
+        subtitle: doc.subtitle,
+        folderId: doc.folderId,
+        blocks: doc.blocks,
+      };
+      setLastSavedAt(doc.updatedAt);
+    }
+  }, [doc, saveStatus, lastSavedAt]);
 
   const currentFolderName = useMemo(() => {
     if (folderId === null) return 'My Files (Root)';
@@ -682,38 +727,49 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   );
 
   const performSave = useCallback(
-    (targetRevision: number, snapshot: EditorSnapshot): boolean => {
+    async (targetRevision: number, snapshot: EditorSnapshot): Promise<boolean> => {
       if (targetRevision < latestRevisionRef.current) {
         // Newer edits already exist; skip stale save
         return false;
       }
 
       setSaveStatus('saving');
-      const result = onSaveDocument({
-        id: doc.id,
-        title: snapshot.title,
-        subtitle: snapshot.subtitle,
-        folderId: snapshot.folderId,
-        blocks: snapshot.blocks,
-        isFavorite: doc.isFavorite,
-      });
+      try {
+        const result = await onSaveDocument({
+          id: doc.id,
+          title: snapshot.title,
+          subtitle: snapshot.subtitle,
+          folderId: snapshot.folderId,
+          blocks: snapshot.blocks,
+          isFavorite: doc.isFavorite,
+        });
 
-      // Guard against race if user typed during save execution
-      if (targetRevision !== latestRevisionRef.current) {
+        // Guard against race if user typed during save execution
+        if (targetRevision !== latestRevisionRef.current) {
+          return false;
+        }
+
+        if (result.ok) {
+          savedRevisionRef.current = targetRevision;
+          setSaveStatus('saved');
+          setSaveError(null);
+          setLastSavedAt(result.document.updatedAt);
+          return true;
+        }
+
+        setSaveStatus('error');
+        setSaveError(result.error);
+        return false;
+      } catch (err) {
+        if (targetRevision !== latestRevisionRef.current) {
+          return false;
+        }
+        setSaveStatus('error');
+        setSaveError(
+          err instanceof Error ? err.message : 'Unable to save document to Cloud Firestore.'
+        );
         return false;
       }
-
-      if (result.ok) {
-        savedRevisionRef.current = targetRevision;
-        setSaveStatus('saved');
-        setSaveError(null);
-        setLastSavedAt(result.document.updatedAt);
-        return true;
-      }
-
-      setSaveStatus('error');
-      setSaveError(result.error);
-      return false;
     },
     [doc.id, doc.isFavorite, onSaveDocument]
   );
@@ -725,7 +781,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     const snapshot = cloneSnapshot(latestSnapshotRef.current);
 
     const timer = window.setTimeout(() => {
-      performSave(targetRevision, snapshot);
+      void performSave(targetRevision, snapshot);
     }, 650);
 
     return () => window.clearTimeout(timer);
@@ -764,7 +820,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
   }, [redoStack, commitChange]);
 
   const handleManualSave = useCallback(() => {
-    performSave(latestRevisionRef.current, cloneSnapshot(latestSnapshotRef.current));
+    void performSave(latestRevisionRef.current, cloneSnapshot(latestSnapshotRef.current));
   }, [performSave]);
 
   // Global editor shortcuts (Ctrl/Cmd+S, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z)
@@ -932,7 +988,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
       name: file.name,
       mimeType: file.type,
       sizeBytes: file.size,
-      storagePath: `users/${uid}/media/${assetId}`,
+      storagePath: `user_uploads/${uid}/document_assets/${assetId}`,
       createdAt: new Date().toISOString(),
     };
 
@@ -943,19 +999,29 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     }
 
     try {
-      setImageUploadProgress(25);
+      setImageUploadProgress(5);
       await saveMediaBlob(uid, assetId, file, {
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
       });
-      setImageUploadProgress(100);
+
+      const uploaded = await uploadDocumentImageAsset(
+        uid,
+        assetId,
+        file,
+        file.name,
+        file.type,
+        (pct) => setImageUploadProgress(pct)
+      );
 
       insertBlockAfterActive({
         id: makeBlockId('img'),
         type: 'image',
         assetId,
         fileName: file.name,
+        downloadURL: uploaded.downloadURL,
+        storagePath: uploaded.storagePath,
         caption: '',
         alt: file.name.replace(/\.[^.]+$/, ''),
         widthPercent: 100,
@@ -964,19 +1030,26 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
 
       setImageUploadProgress(null);
       setImageModalOpen(false);
-    } catch {
+    } catch (err) {
       setImageUploadProgress(null);
-      setImageUploadError('Failed to save image in browser storage. Please try again.');
+      setImageUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to upload image to Firebase Storage. Please try again.'
+      );
     }
   };
 
   const handleInsertExistingStoreBetImage = (file: FileItem) => {
     const assetId = file.mediaAssetId || file.id;
+    const safeUrl = sanitizeWebUrl(file.downloadURL || file.thumbnailUrl) ?? undefined;
     insertBlockAfterActive({
       id: makeBlockId('img'),
       type: 'image',
       assetId,
       fileName: file.name,
+      ...(safeUrl ? { downloadURL: safeUrl } : {}),
+      ...(file.storagePath ? { storagePath: file.storagePath } : {}),
       caption: '',
       alt: file.name.replace(/\.[^.]+$/, ''),
       widthPercent: 100,
@@ -985,9 +1058,12 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
     setImageModalOpen(false);
   };
 
-  const handleBackClick = () => {
+  const handleBackClick = async () => {
     if (saveStatus === 'unsaved') {
-      const ok = performSave(latestRevisionRef.current, cloneSnapshot(latestSnapshotRef.current));
+      const ok = await performSave(
+        latestRevisionRef.current,
+        cloneSnapshot(latestSnapshotRef.current)
+      );
       if (ok) {
         onBack();
         return;
@@ -1030,7 +1106,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={handleBackClick}
+            onClick={() => void handleBackClick()}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />

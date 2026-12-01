@@ -210,6 +210,19 @@ export function sanitizeLoadedAccountProfile(
     catRes.ok &&
     occRes.ok;
 
+  const rawAvatarUrl =
+    typeof candidate.customAvatarUrl === 'string' ? candidate.customAvatarUrl.trim() : '';
+  const safeAvatarUrl =
+    rawAvatarUrl.startsWith('https://') || rawAvatarUrl.startsWith('http://')
+      ? rawAvatarUrl
+      : undefined;
+  const rawAvatarPath =
+    typeof candidate.customAvatarStoragePath === 'string' ? candidate.customAvatarStoragePath : '';
+  const safeAvatarPath =
+    rawAvatarPath.startsWith(`user_uploads/${uid}/`) && !rawAvatarPath.includes('..')
+      ? rawAvatarPath
+      : undefined;
+
   return {
     ownerId: uid,
     onboardingCompleted: isCompleted,
@@ -220,6 +233,8 @@ export function sanitizeLoadedAccountProfile(
     fullName: nameRes.ok ? nameRes.value : '',
     dateOfBirth: dobRes.ok ? dobRes.value : null,
     hasCustomAvatar: Boolean(candidate.hasCustomAvatar),
+    ...(safeAvatarUrl ? { customAvatarUrl: safeAvatarUrl } : {}),
+    ...(safeAvatarPath ? { customAvatarStoragePath: safeAvatarPath } : {}),
     userCategory: catRes.ok ? catRes.value : null,
     occupation: occRes.ok ? occRes.value : null,
     occupationCustom: occRes.ok ? occRes.custom : '',

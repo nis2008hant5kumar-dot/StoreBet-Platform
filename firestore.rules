@@ -1,0 +1,76 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+
+      match /files/{fileId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && request.resource.data.keys().hasAll([
+            'name',
+            'storagePath',
+            'downloadURL',
+            'size',
+            'type',
+            'folderId',
+            'createdAt'
+          ])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.size is int
+          && request.resource.data.size >= 0
+          && request.resource.data.size <= 104857600
+          && request.resource.data.type is string
+          && request.resource.data.downloadURL is string
+          && request.resource.data.storagePath is string
+          && request.resource.data.storagePath.matches('^user_uploads/' + userId + '/.*');
+
+        allow update: if isOwner(userId)
+          && request.resource.data.storagePath == resource.data.storagePath
+          && request.resource.data.size == resource.data.size
+          && request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      match /folders/{folderId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.ownerId == userId
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0;
+      }
+
+      match /notes/{noteId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.ownerId == userId
+          && request.resource.data.title is string;
+      }
+
+      match /documents/{documentId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.ownerId == userId
+          && request.resource.data.title is string
+          && request.resource.data.blocks is list;
+      }
+
+      match /activityLogs/{logId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.ownerId == userId;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

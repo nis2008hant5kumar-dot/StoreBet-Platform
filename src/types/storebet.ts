@@ -56,6 +56,8 @@ export interface AccountOnboardingProfile {
   fullName: string;
   dateOfBirth: string | null;
   hasCustomAvatar: boolean;
+  customAvatarUrl?: string;
+  customAvatarStoragePath?: string;
   userCategory: UserCategoryOption | null;
   occupation: OccupationOption | null;
   occupationCustom: string;
@@ -151,6 +153,8 @@ export type DocumentBlock =
       type: 'image';
       assetId: string;
       fileName: string;
+      downloadURL?: string;
+      storagePath?: string;
       caption: string;
       alt: string;
       widthPercent: number;

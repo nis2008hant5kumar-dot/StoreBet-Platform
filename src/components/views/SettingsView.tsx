@@ -77,18 +77,18 @@ const PHASES = [
   },
   {
     phase: 'Phase 3',
-    title: 'Firestore collections, Security Rules & Cloud Storage bucket',
-    status: 'Planned',
+    title: 'Firestore collections, Security Rules & Cloud Storage integration',
+    status: 'Completed',
   },
   {
     phase: 'Phase 4',
-    title: 'Server-validated file uploads, downloads & Recycle Bin sync',
-    status: 'Planned',
+    title: 'Cloud file uploads, downloads, Recycle Bin & cross-device sync',
+    status: 'Completed',
   },
   {
     phase: 'Phase 5',
-    title: 'Persistent Markdown notes & private photo URL authorization',
-    status: 'Planned',
+    title: 'Persistent Markdown notes, rich documents & private photo access',
+    status: 'Completed',
   },
   {
     phase: 'Phase 6',
@@ -298,7 +298,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Authenticated Account &amp; Profile
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Your display name is managed with Firebase Authentication. Additional profile preferences stay private to your account on this device while Firestore profile storage is disabled.
+              Your display name is managed with Firebase Authentication, and your personal profile preferences sync across devices via Cloud Firestore.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
