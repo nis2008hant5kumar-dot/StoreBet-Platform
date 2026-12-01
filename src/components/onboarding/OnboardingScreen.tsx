@@ -31,6 +31,7 @@ import {
   validatePrimaryUses,
   validateUserCategory,
 } from '../../utils/onboardingValidation';
+import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 
 export interface OnboardingSubmissionPayload {
   fullName: string;
@@ -540,7 +541,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     }}
                     placeholder="Enter your full name"
                     maxLength={100}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                    className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                   />
                 </div>
 
@@ -560,7 +561,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       setDateOfBirth(e.target.value);
                       setStepError(null);
                     }}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 tabular-nums focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className={`mt-1.5 h-10 px-3 tabular-nums ${STOREBET_FIELD_CLASS}`}
                   />
                   <p className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                     <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
@@ -727,7 +728,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       onChange={(e) => setOccupationCustom(e.target.value)}
                       placeholder="e.g. Architecture, Healthcare Operations, Legal"
                       maxLength={120}
-                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                     />
                   </div>
                 )}
@@ -784,7 +785,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                       onChange={(e) => setPrimaryUseCustom(e.target.value)}
                       placeholder="Describe how you plan to use StoreBet"
                       maxLength={120}
-                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                     />
                   </div>
                 )}

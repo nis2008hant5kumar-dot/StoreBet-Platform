@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { LogOut, Menu, Moon, Search, Sun, X } from 'lucide-react';
 import type { NavView, UserProfile } from '../../types/storebet';
+import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface TopBarProps {
@@ -88,7 +89,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Search files, folders, notes... (⌘K)"
               aria-label="Global search"
-              className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:border-blue-500 dark:focus:bg-slate-900"
+              className={`h-10 pl-9 pr-8 ${STOREBET_FIELD_CLASS}`}
             />
             {searchQuery && (
               <button
@@ -170,7 +171,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search files, folders, notes..."
             aria-label="Search workspace"
-            className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+            className={`h-10 pl-9 pr-8 ${STOREBET_FIELD_CLASS}`}
           />
           {searchQuery && (
             <button

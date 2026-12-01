@@ -43,6 +43,7 @@ import type {
   MediaAssetRecord,
 } from '../../types/storebet';
 import { formatRelativeTime } from '../../utils/formatters';
+import { STOREBET_COMPACT_FIELD_CLASS, STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 import {
   loadMediaBlob,
   saveMediaBlob,
@@ -209,7 +210,7 @@ const InlineImageCard: React.FC<InlineImageCardProps> = ({
                 onChange={(e) => onUpdate({ caption: e.target.value })}
                 placeholder="Caption (e.g. Figure 1 — Project dashboard)"
                 aria-label="Image caption"
-                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 placeholder-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 placeholder:text-slate-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-400/25"
               />
               <input
                 type="text"
@@ -217,7 +218,7 @@ const InlineImageCard: React.FC<InlineImageCardProps> = ({
                 onChange={(e) => onUpdate({ alt: e.target.value })}
                 placeholder="Alternative text (for accessibility)"
                 aria-label="Image alternative text"
-                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 placeholder-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 placeholder:text-slate-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-400/25"
               />
             </div>
 
@@ -370,7 +371,7 @@ const LinksBlockCard: React.FC<LinksBlockCardProps> = ({
             onChange={(e) => onUpdate({ heading: e.target.value })}
             placeholder="Links section title (e.g. Useful Resources)"
             aria-label="Links section heading"
-            className="font-display flex-1 bg-transparent text-base font-semibold text-slate-900 placeholder-slate-400 focus:outline-none dark:text-slate-100"
+            className="font-display flex-1 bg-transparent text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
           />
         )}
 
@@ -492,7 +493,7 @@ const LinksBlockCard: React.FC<LinksBlockCardProps> = ({
                 value={titleInput}
                 onChange={(e) => setTitleInput(e.target.value)}
                 placeholder="e.g. Project Documentation"
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className={`mt-1 h-9 px-2.5 ${STOREBET_COMPACT_FIELD_CLASS}`}
               />
             </div>
             <div>
@@ -507,7 +508,7 @@ const LinksBlockCard: React.FC<LinksBlockCardProps> = ({
                   setUrlError(null);
                 }}
                 placeholder="https://example.com/docs"
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className={`mt-1 h-9 px-2.5 ${STOREBET_COMPACT_FIELD_CLASS}`}
               />
             </div>
           </div>
@@ -522,7 +523,7 @@ const LinksBlockCard: React.FC<LinksBlockCardProps> = ({
                 value={descInput}
                 onChange={(e) => setDescInput(e.target.value)}
                 placeholder="Short note about this resource"
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className={`mt-1 h-9 px-2.5 ${STOREBET_COMPACT_FIELD_CLASS}`}
               />
             </div>
             <div>
@@ -534,7 +535,7 @@ const LinksBlockCard: React.FC<LinksBlockCardProps> = ({
                 value={catInput}
                 onChange={(e) => setCatInput(e.target.value)}
                 placeholder="e.g. Reference"
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className={`mt-1 h-9 px-2.5 ${STOREBET_COMPACT_FIELD_CLASS}`}
               />
             </div>
           </div>
@@ -1690,7 +1691,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               value={linkText}
               onChange={(e) => setLinkText(e.target.value)}
               placeholder="e.g. Project Documentation"
-              className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className={`mt-1 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
             />
           </div>
           <div>
@@ -1706,7 +1707,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               }}
               placeholder="https://example.com"
               autoFocus
-              className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className={`mt-1 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
             />
           </div>
           <div>
@@ -1718,7 +1719,7 @@ export const DocumentEditorView: React.FC<DocumentEditorViewProps> = ({
               value={linkDesc}
               onChange={(e) => setLinkDesc(e.target.value)}
               placeholder="Tooltip or short note"
-              className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className={`mt-1 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
             />
           </div>
 

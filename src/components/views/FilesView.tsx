@@ -32,6 +32,7 @@ import {
   getCategoryLabel,
 } from '../../utils/formatters';
 import { documentMatchesSearch } from '../../utils/workspaceOperations';
+import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 import { FileIconBadge } from '../common/FileIconBadge';
 
 interface FilesViewProps {
@@ -426,7 +427,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             onChange={(e) => setNewFolderName(e.target.value)}
             placeholder="Folder name (e.g. Client Contracts)"
             autoFocus
-            className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className={`h-10 flex-1 px-3 ${STOREBET_FIELD_CLASS}`}
           />
           <div className="flex items-center gap-2">
             <button
@@ -552,7 +553,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             id="sort-field-select"
             value={sortField}
             onChange={(e) => setSortField(e.target.value as SortField)}
-            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:focus:border-blue-400 dark:focus:ring-blue-400/25"
           >
             <option value="updatedAt">Date modified</option>
             <option value="name">Name</option>
@@ -756,7 +757,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                             onChange={(e) => setRenameValue(e.target.value)}
                             onBlur={() => commitRename(file.id)}
                             autoFocus
-                            className="h-8 rounded border border-blue-500 bg-white px-2 text-sm text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                            className="h-8 rounded border border-blue-500 bg-white px-2 text-sm text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none dark:border-blue-400 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:ring-blue-400/25"
                           />
                         </form>
                       ) : (

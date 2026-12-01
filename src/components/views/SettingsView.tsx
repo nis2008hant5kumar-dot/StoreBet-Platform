@@ -40,6 +40,7 @@ import {
   validateUserCategory,
 } from '../../utils/onboardingValidation';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 
 export interface ProfileUpdatePayload {
   fullName: string;
@@ -558,7 +559,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={(e) => setFullNameInput(e.target.value)}
                   maxLength={100}
                   disabled={isSaving}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                 />
               </div>
 
@@ -576,7 +577,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={dobInput}
                   onChange={(e) => setDobInput(e.target.value)}
                   disabled={isSaving}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 tabular-nums focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-1.5 h-10 px-3 tabular-nums ${STOREBET_FIELD_CLASS}`}
                 />
               </div>
 
@@ -592,7 +593,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={categoryInput}
                   onChange={(e) => setCategoryInput(e.target.value as UserCategoryOption)}
                   disabled={isSaving}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                 >
                   {USER_CATEGORY_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -614,7 +615,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={occupationInput}
                   onChange={(e) => setOccupationInput(e.target.value as OccupationOption)}
                   disabled={isSaving}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                 >
                   {OCCUPATION_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -641,7 +642,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   maxLength={120}
                   disabled={isSaving}
                   placeholder="Describe your occupation"
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                 />
               </div>
             )}
@@ -683,7 +684,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   disabled={isSaving}
                   placeholder="Describe other StoreBet use (optional)"
                   aria-label="Other StoreBet use description"
-                  className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className={`mt-2 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                 />
               )}
             </div>

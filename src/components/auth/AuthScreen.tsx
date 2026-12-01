@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import type { AuthRoute } from '../../utils/routing';
+import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
 
 interface AuthScreenProps {
   route: AuthRoute;
@@ -526,7 +527,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onChange={(e) => setLoginEmail(e.target.value)}
                     placeholder="Enter your email"
                     disabled={anyBusy}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                    className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                   />
                 </div>
 
@@ -556,7 +557,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       onChange={(e) => setLoginPassword(e.target.value)}
                       placeholder="Enter your password"
                       disabled={anyBusy}
-                      className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-3 pr-10 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                      className={`h-10 pl-3 pr-10 ${STOREBET_FIELD_CLASS}`}
                     />
                     <button
                       type="button"
@@ -654,7 +655,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Enter your full name"
                     disabled={anyBusy}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                    className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                   />
                 </div>
 
@@ -674,7 +675,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onChange={(e) => setRegEmail(e.target.value)}
                     placeholder="Enter your email"
                     disabled={anyBusy}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                    className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                   />
                 </div>
 
@@ -695,7 +696,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       onChange={(e) => setRegPassword(e.target.value)}
                       placeholder="Create a password"
                       disabled={anyBusy}
-                      className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-3 pr-10 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                      className={`h-10 pl-3 pr-10 ${STOREBET_FIELD_CLASS}`}
                     />
                     <button
                       type="button"
@@ -760,7 +761,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       onChange={(e) => setRegConfirmPassword(e.target.value)}
                       placeholder="Re-enter your password"
                       disabled={anyBusy}
-                      className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-3 pr-10 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                      className={`h-10 pl-3 pr-10 ${STOREBET_FIELD_CLASS}`}
                     />
                     <button
                       type="button"
@@ -879,7 +880,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onChange={(e) => setResetEmail(e.target.value)}
                     placeholder="Enter your email"
                     disabled={isSubmitting}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
+                    className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                   />
                 </div>
 
@@ -995,7 +996,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       onChange={(e) => setResendEmail(e.target.value)}
                       placeholder="Enter your email"
                       disabled={isSubmitting}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className={`mt-1 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                     />
                   </div>
                   <div>
@@ -1012,7 +1013,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       onChange={(e) => setResendPassword(e.target.value)}
                       placeholder="Enter your password"
                       disabled={isSubmitting}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className={`mt-1 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
                     />
                   </div>
                   <button

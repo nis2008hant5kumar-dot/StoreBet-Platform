@@ -61,6 +61,7 @@ import {
   validateUserCategory,
 } from './utils/onboardingValidation';
 import { AuthScreen } from './components/auth/AuthScreen';
+import { STOREBET_FIELD_CLASS } from './utils/inputStyles';
 import {
   OnboardingScreen,
   type OnboardingSubmissionPayload,
@@ -1861,7 +1862,7 @@ function AppContent() {
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder="e.g. Project Deliverables"
               autoFocus
-              className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className={`mt-1.5 h-10 px-3 ${STOREBET_FIELD_CLASS}`}
             />
           </div>
           <div className="flex justify-end gap-2">

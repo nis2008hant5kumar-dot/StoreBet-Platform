@@ -224,7 +224,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   onChange={(e) => setDraftTitle(e.target.value)}
                   aria-label="Note title"
                   placeholder="Note title..."
-                  className="font-display w-full border-none bg-transparent text-xl font-bold text-slate-900 placeholder-slate-400 focus:outline-none dark:text-slate-100"
+                  className="font-display w-full border-none bg-transparent text-xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
                 <p className="text-xs text-slate-400 dark:text-slate-500">
                   Tags: {currentNote.tags.length > 0 ? currentNote.tags.join(' · ') : 'None'}
@@ -235,7 +235,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   aria-label="Note markdown content"
                   rows={14}
                   placeholder="Write Markdown notes..."
-                  className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50/70 p-4 font-mono text-sm leading-relaxed text-slate-800 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:focus:border-blue-500 dark:focus:bg-slate-950"
+                  className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50/70 p-4 font-mono text-sm leading-relaxed text-slate-800 placeholder:text-slate-500 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:outline-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:bg-slate-950 dark:focus:ring-blue-400/25"
                 />
               </div>
             </div>
