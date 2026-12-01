@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDownUp,
   ChevronDown,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   FolderPlus,
   Grid,
   List,
+  Loader2,
   Pencil,
   Plus,
   Star,
@@ -51,7 +53,11 @@ interface FilesViewProps {
   onTrashFolder: (folder: FolderItem) => void;
   onRenameFile: (fileId: string, newName: string) => void;
   onCreateFolder: (name: string, parentId: string | null) => void;
-  onUploadLocalFiles: (fileList: FileList, folderId: string | null) => void;
+  onOpenUploadModal: (initialFile?: File | null) => void;
+  isLoadingFiles?: boolean;
+  filesError?: string | null;
+  downloadingFileIds?: Set<string>;
+  deletingFileIds?: Set<string>;
   onBulkMoveFiles: (fileIds: string[]) => void;
   onBulkDownloadFiles: (fileIds: string[]) => void;
   onBulkTrashFiles: (fileIds: string[]) => void;
@@ -75,7 +81,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onTrashFolder,
   onRenameFile,
   onCreateFolder,
-  onUploadLocalFiles,
+  onOpenUploadModal,
+  isLoadingFiles = false,
+  filesError = null,
+  downloadingFileIds,
+  deletingFileIds,
   onBulkMoveFiles,
   onBulkDownloadFiles,
   onBulkTrashFiles,
@@ -93,7 +103,6 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set());
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const newMenuRef = useRef<HTMLDivElement>(null);
   const selectAllToolbarRef = useRef<HTMLInputElement>(null);
   const selectAllHeaderRef = useRef<HTMLInputElement>(null);
@@ -140,6 +149,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
     return chain;
   }, [currentFolderId, folders]);
 
+  const activeFolderIds = useMemo(
+    () => new Set(folders.filter((f) => !f.isTrashed).map((f) => f.id)),
+    [folders]
+  );
+
   const visibleFolders = useMemo(() => {
     return folders
       .filter((f) => !f.isTrashed)
@@ -155,7 +169,12 @@ export const FilesView: React.FC<FilesViewProps> = ({
     return files
       .filter((f) => !f.isTrashed)
       .filter((f) => {
-        if (!query) return f.folderId === currentFolderId;
+        if (!query) {
+          if (currentFolderId === null) {
+            return f.folderId === null || !activeFolderIds.has(f.folderId);
+          }
+          return f.folderId === currentFolderId;
+        }
         if (f.name.toLowerCase().includes(query)) return true;
         if (f.kind === 'document' && f.documentId) {
           const doc = docById.get(f.documentId);
@@ -178,7 +197,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }
         return sortDirection === 'asc' ? cmp : -cmp;
       });
-  }, [files, docById, currentFolderId, query, sortField, sortDirection]);
+  }, [files, docById, activeFolderIds, currentFolderId, query, sortField, sortDirection]);
 
   // Clear selection when changing folder
   useEffect(() => {
@@ -247,8 +266,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onUploadLocalFiles(e.dataTransfer.files, currentFolderId);
+    const firstFile = e.dataTransfer.files?.[0] ?? null;
+    if (firstFile) {
+      onOpenUploadModal(firstFile);
     }
   };
 
@@ -322,19 +342,6 @@ export const FilesView: React.FC<FilesViewProps> = ({
         </nav>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                onUploadLocalFiles(e.target.files, currentFolderId);
-                e.target.value = '';
-              }
-            }}
-          />
-
           {/* Prominent "+ New" dropdown menu */}
           <div ref={newMenuRef} className="relative">
             <button
@@ -360,7 +367,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   role="menuitem"
                   onClick={() => {
                     setNewMenuOpen(false);
-                    fileInputRef.current?.click();
+                    onOpenUploadModal(null);
                   }}
                   className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
@@ -406,7 +413,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => onOpenUploadModal(null)}
             className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -459,6 +466,17 @@ export const FilesView: React.FC<FilesViewProps> = ({
         </div>
       )}
 
+      {/* Inline Sync / Firebase Error Banner */}
+      {filesError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{filesError}</span>
+        </div>
+      )}
+
       {/* Bulk Selection Toolbar */}
       {selectedIdsArray.length > 0 && (
         <div
@@ -492,14 +510,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
               <span>Download</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onBulkTrashFiles(selectedIdsArray)}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-slate-900 dark:text-amber-400 dark:hover:bg-amber-950/40 whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Move to Bin</span>
-            </button>
+            {visibleFiles.some((f) => selectedFileIds.has(f.id) && f.kind === 'document') && (
+              <button
+                type="button"
+                onClick={() => onBulkTrashFiles(selectedIdsArray)}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-slate-900 dark:text-amber-400 dark:hover:bg-amber-950/40 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Move to Bin</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -610,8 +630,21 @@ export const FilesView: React.FC<FilesViewProps> = ({
         </div>
       </div>
 
-      {/* Empty State */}
-      {visibleFolders.length === 0 && visibleFiles.length === 0 ? (
+      {/* Loading / Empty State */}
+      {isLoadingFiles && visibleFolders.length === 0 && visibleFiles.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
+          <Loader2
+            className="mx-auto h-8 w-8 animate-spin text-blue-600 dark:text-blue-400"
+            aria-hidden="true"
+          />
+          <h3 className="mt-3 font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            Loading your files...
+          </h3>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Synchronizing your personal cloud workspace from Firebase.
+          </p>
+        </div>
+      ) : visibleFolders.length === 0 && visibleFiles.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
           <Folder className="mx-auto h-10 w-10 text-slate-300 dark:text-slate-600" aria-hidden="true" />
           <h3 className="mt-3 font-display text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -626,7 +659,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => onOpenUploadModal(null)}
                 className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
               >
                 <Upload className="h-4 w-4" aria-hidden="true" />
@@ -724,6 +757,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
               {visibleFiles.map((file) => {
                 const isSelected = selectedFileIds.has(file.id);
                 const isDoc = file.kind === 'document';
+                const isDownloading = Boolean(downloadingFileIds?.has(file.id));
+                const isDeleting = Boolean(deletingFileIds?.has(file.id));
                 return (
                   <tr
                     key={file.id}
@@ -737,6 +772,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                       <input
                         type="checkbox"
                         checked={isSelected}
+                        disabled={isDeleting}
                         onChange={() => toggleSelectFile(file.id)}
                         aria-label={`Select ${file.name}`}
                         className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
@@ -796,28 +832,35 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={isDownloading || isDeleting}
                           onClick={() => onDownloadSingleFile(file)}
                           aria-label={`Download ${file.name}`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                         >
-                          <Download className="h-4 w-4" />
+                          {isDownloading ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Download className="h-4 w-4" />
+                          )}
                         </button>
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={() => {
                             setRenamingId(file.id);
                             setRenameValue(file.name);
                           }}
                           aria-label={`Rename ${file.name}`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={() => onToggleFileFavorite(file.id)}
                           aria-label={`Toggle favorite for ${file.name}`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-800"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800"
                         >
                           <Star
                             className={`h-4 w-4 ${
@@ -827,11 +870,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={() => onTrashFile(file)}
-                          aria-label={`Move ${file.name} to recycle bin`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800 dark:hover:text-red-400"
+                          aria-label={isDoc ? `Move ${file.name} to recycle bin` : `Delete ${file.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-red-400"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          {isDeleting ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" />
+                          )}
                         </button>
                       </div>
                     </td>
@@ -894,6 +942,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
           {visibleFiles.map((file) => {
             const isSelected = selectedFileIds.has(file.id);
+            const isDoc = file.kind === 'document';
+            const isDownloading = Boolean(downloadingFileIds?.has(file.id));
+            const isDeleting = Boolean(deletingFileIds?.has(file.id));
             return (
               <div
                 key={file.id}
@@ -907,6 +958,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   <input
                     type="checkbox"
                     checked={isSelected}
+                    disabled={isDeleting}
                     onChange={() => toggleSelectFile(file.id)}
                     aria-label={`Select ${file.name}`}
                     className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
@@ -946,17 +998,23 @@ export const FilesView: React.FC<FilesViewProps> = ({
                 <div className="mt-3 flex items-center justify-end gap-1 border-t border-slate-100 pt-2.5 dark:border-slate-800">
                   <button
                     type="button"
+                    disabled={isDownloading || isDeleting}
                     onClick={() => onDownloadSingleFile(file)}
                     aria-label={`Download ${file.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800"
                   >
-                    <Download className="h-4 w-4" />
+                    {isDownloading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
                   </button>
                   <button
                     type="button"
+                    disabled={isDeleting}
                     onClick={() => onToggleFileFavorite(file.id)}
                     aria-label={`Star ${file.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-800"
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800"
                   >
                     <Star
                       className={`h-4 w-4 ${
@@ -966,11 +1024,16 @@ export const FilesView: React.FC<FilesViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={isDeleting}
                     onClick={() => onTrashFile(file)}
-                    aria-label={`Trash ${file.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800"
+                    aria-label={isDoc ? `Move ${file.name} to recycle bin` : `Delete ${file.name}`}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-800"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    {isDeleting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
                   </button>
                 </div>
               </div>

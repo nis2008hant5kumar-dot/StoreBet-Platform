@@ -47,6 +47,7 @@ export default defineConfig(() => {
         },
         workbox: {
           // Cache only public application shell assets; never cache private APIs or user storage payloads
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           runtimeCaching: [

@@ -25,7 +25,7 @@ import type {
   UserProfile,
 } from './types/storebet';
 import { useTheme } from './hooks/useTheme';
-import { calculateStorageBreakdown, inferCategoryFromMime } from './utils/formatters';
+import { calculateStorageBreakdown } from './utils/formatters';
 import {
   deleteMediaBlob,
   loadMediaBlob,
@@ -43,6 +43,13 @@ import {
   registerDocumentMediaAsset,
   updateDocumentInWorkspace,
 } from './utils/workspaceOperations';
+import {
+  deleteUserCloudFile,
+  downloadUserCloudFile,
+  subscribeToUserCloudFiles,
+  updateUserCloudFileMetadata,
+  uploadUserCloudFile,
+} from './services/cloudFilesService';
 import {
   type AuthRoute,
   isAuthRoute,
@@ -75,6 +82,10 @@ import { ConfirmDialog } from './components/common/ConfirmDialog';
 import { FolderPickerModal } from './components/common/FolderPickerModal';
 import { Modal } from './components/common/Modal';
 import { FilePreviewModal } from './components/common/FilePreviewModal';
+import {
+  UploadFileModal,
+  type UploadModalSubmitParams,
+} from './components/common/UploadFileModal';
 import { DocumentEditorView } from './components/editor/DocumentEditorView';
 import { DashboardView } from './components/views/DashboardView';
 import { FilesView } from './components/views/FilesView';
@@ -85,8 +96,6 @@ import { SharedView } from './components/views/SharedView';
 import { TrashView } from './components/views/TrashView';
 import { SettingsView, type ProfileUpdatePayload } from './components/views/SettingsView';
 
-const MAX_PREVIEW_FILE_BYTES = 100 * 1024 * 1024; // 100 MB validation limit
-
 interface ConfirmActionState {
   open: boolean;
   title: string;
@@ -94,8 +103,6 @@ interface ConfirmActionState {
   confirmLabel: string;
   onConfirm: () => void;
 }
-
-const UPLOAD_DEDUPE_WINDOW_MS = 1500;
 
 function resolveProviderLabel(fbUser: User | null): string {
   if (!fbUser || !fbUser.providerData.length) return 'Email & Password';
@@ -256,6 +263,23 @@ function AppContent() {
 
   const { folders, files, documents, mediaAssets, notes, shares, activityLogs } = workspace;
 
+  const [cloudFiles, setCloudFiles] = useState<FileItem[]>([]);
+  const [cloudFilesLoading, setCloudFilesLoading] = useState(false);
+  const [cloudFilesError, setCloudFilesError] = useState<string | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadModalInitialFile, setUploadModalInitialFile] = useState<File | null>(null);
+  const [downloadingFileIds, setDownloadingFileIds] = useState<Set<string>>(() => new Set());
+  const [deletingFileIds, setDeletingFileIds] = useState<Set<string>>(() => new Set());
+
+  const documentFiles = useMemo(
+    () => files.filter((f) => f.kind === 'document'),
+    [files]
+  );
+  const allFiles = useMemo(
+    () => [...cloudFiles, ...documentFiles],
+    [cloudFiles, documentFiles]
+  );
+
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -278,9 +302,10 @@ function AppContent() {
   const activeSessionUidRef = useRef<string | null>(null);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
-  const filesRef = useRef<FileItem[]>(files);
-  filesRef.current = files;
-  const recentUploadFingerprintsRef = useRef<Map<string, number>>(new Map());
+  const filesRef = useRef<FileItem[]>(allFiles);
+  filesRef.current = allFiles;
+  const downloadingIdsRef = useRef<Set<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
 
   // Load isolated workspace state for the authenticated UID, or reset to empty on sign-out.
   // Brand-new users always start with 0 bytes used and zero files, folders, notes, shares, or logs.
@@ -290,12 +315,20 @@ function AppContent() {
     activeSessionUidRef.current = nextUid;
 
     revokeFileObjectUrls(filesRef.current);
-    recentUploadFingerprintsRef.current.clear();
+    downloadingIdsRef.current.clear();
+    deletingIdsRef.current.clear();
 
     const loaded = nextUid ? loadUserWorkspace(nextUid) : createEmptyWorkspace();
     const hydrated = { uid: nextUid, ...loaded };
     workspaceRef.current = hydrated;
     setWorkspace(hydrated);
+    setCloudFiles([]);
+    setCloudFilesLoading(Boolean(nextUid));
+    setCloudFilesError(null);
+    setUploadModalOpen(false);
+    setUploadModalInitialFile(null);
+    setDownloadingFileIds(new Set());
+    setDeletingFileIds(new Set());
     setCurrentFolderId(null);
     setSelectedNoteId(null);
     setSearchQuery('');
@@ -305,6 +338,43 @@ function AppContent() {
     setNewFolderModalOpen(false);
     setNewFolderName('');
   }, [isAuthenticated, firebaseUser]);
+
+  // Real-time Firestore listener for users/{uid}/files
+  useEffect(() => {
+    if (!isAuthenticated || !firebaseUser?.uid) {
+      setCloudFiles([]);
+      setCloudFilesLoading(false);
+      setCloudFilesError(null);
+      return;
+    }
+
+    const targetUid = firebaseUser.uid;
+    setCloudFilesLoading(true);
+    setCloudFilesError(null);
+
+    const unsubscribe = subscribeToUserCloudFiles(
+      targetUid,
+      (items) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudFiles(items);
+        setCloudFilesLoading(false);
+        setCloudFilesError(null);
+        setPreviewFile((prev) => {
+          if (!prev || prev.kind === 'document') return prev;
+          return items.find((item) => item.id === prev.id) ?? null;
+        });
+      },
+      (message) => {
+        if (activeSessionUidRef.current !== targetUid) return;
+        setCloudFilesLoading(false);
+        setCloudFilesError(message);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isAuthenticated, firebaseUser?.uid]);
 
   // Load user-uploaded profile avatar per authenticated UID from IndexedDB.
   useEffect(() => {
@@ -355,13 +425,13 @@ function AppContent() {
     };
   }, [isAuthenticated, firebaseUser?.uid, avatarVersion]);
 
-  // Persist only the matching UID's own workspace state (never credentials or tokens)
+  // Persist only the matching UID's local workspace state (uploaded cloud files live in Firebase Storage & Firestore, never localStorage)
   useEffect(() => {
     if (isAuthenticated && firebaseUser && workspace.uid === firebaseUser.uid) {
       saveUserWorkspace(firebaseUser.uid, {
         accountProfile: workspace.accountProfile,
         folders: workspace.folders,
-        files: workspace.files,
+        files: workspace.files.filter((f) => f.kind === 'document'),
         documents: workspace.documents,
         mediaAssets: workspace.mediaAssets,
         notes: workspace.notes,
@@ -404,13 +474,16 @@ function AppContent() {
 
   const authorizedImages = useMemo(
     () =>
-      files.filter(
+      allFiles.filter(
         (f) => f.ownerId === user.uid && !f.isTrashed && f.category === 'image'
       ),
-    [files, user.uid]
+    [allFiles, user.uid]
   );
 
-  const globalUploadRef = useRef<HTMLInputElement>(null);
+  const openUploadModal = useCallback((initialFile: File | null = null) => {
+    setUploadModalInitialFile(initialFile);
+    setUploadModalOpen(true);
+  }, []);
 
   const handleSelectView = useCallback(
     (view: NavView) => {
@@ -445,131 +518,56 @@ function AppContent() {
   });
 
   const totalUsedBytes = useMemo(
-    () => calculateStorageBreakdown(files, mediaAssets).totalBytes,
-    [files, mediaAssets]
+    () => calculateStorageBreakdown(allFiles, mediaAssets).totalBytes,
+    [allFiles, mediaAssets]
   );
 
   const trashCount = useMemo(
     () =>
       folders.filter((f) => f.isTrashed).length +
-      files.filter((f) => f.isTrashed).length +
+      allFiles.filter((f) => f.isTrashed).length +
       notes.filter((n) => n.isTrashed).length,
-    [folders, files, notes]
+    [folders, allFiles, notes]
   );
 
   const favoritesCount = useMemo(
     () =>
       folders.filter((f) => !f.isTrashed && f.isFavorite).length +
-      files.filter((f) => !f.isTrashed && f.isFavorite).length +
+      allFiles.filter((f) => !f.isTrashed && f.isFavorite).length +
       notes.filter((n) => !n.isTrashed && n.isFavorite).length,
-    [folders, files, notes]
+    [folders, allFiles, notes]
   );
 
-  const handleUploadLocalFiles = (fileList: FileList, targetFolderId: string | null) => {
-    if (!isAuthenticated || !user.uid) return;
-    const incoming = Array.from(fileList);
-    if (incoming.length === 0) return;
-
-    const nowMs = Date.now();
-    for (const [key, ts] of recentUploadFingerprintsRef.current.entries()) {
-      if (nowMs - ts > UPLOAD_DEDUPE_WINDOW_MS) {
-        recentUploadFingerprintsRef.current.delete(key);
-      }
+  const handleUploadCloudFile = async (params: UploadModalSubmitParams): Promise<void> => {
+    if (!isAuthenticated || !user.uid) {
+      throw new Error('You must be signed in before uploading files.');
     }
 
-    const batchFingerprints = new Set<string>();
-    const added: FileItem[] = [];
-    let projectedTotalBytes = totalUsedBytes;
+    await uploadUserCloudFile({
+      uid: user.uid,
+      file: params.file,
+      folderId: params.folderId,
+      quotaBytes: user.quotaBytes,
+      currentUsedBytes: totalUsedBytes,
+      onProgress: params.onProgress,
+      onPhaseChange: params.onPhaseChange,
+      onTaskCreated: params.onTaskCreated,
+    });
 
-    for (const raw of incoming) {
-      const fingerprint = `${user.uid}:${raw.name}:${raw.size}:${raw.lastModified}`;
-      if (
-        batchFingerprints.has(fingerprint) ||
-        recentUploadFingerprintsRef.current.has(fingerprint)
-      ) {
-        continue;
-      }
+    const logEntry = makeActivityEntry('uploaded', params.file.name, 'file');
+    setWorkspace((prev) => {
+      if (prev.uid !== user.uid) return prev;
+      return {
+        ...prev,
+        activityLogs: [logEntry, ...prev.activityLogs],
+      };
+    });
 
-      if (raw.size > MAX_PREVIEW_FILE_BYTES) {
-        pushToast(
-          `Skipped ${raw.name}`,
-          'Exceeds the 100 MB per-file validation limit.',
-          'warning'
-        );
-        continue;
-      }
-
-      if (projectedTotalBytes + raw.size > user.quotaBytes) {
-        pushToast(
-          `Storage quota exceeded`,
-          `Not enough remaining space to upload "${raw.name}".`,
-          'error'
-        );
-        continue;
-      }
-
-      batchFingerprints.add(fingerprint);
-      recentUploadFingerprintsRef.current.set(fingerprint, nowMs);
-
-      const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const ext = raw.name.includes('.') ? raw.name.split('.').pop() || '' : '';
-      const category = inferCategoryFromMime(raw.type, raw.name);
-      const isImage = category === 'image';
-      const now = new Date().toISOString();
-
-      added.push({
-        id,
-        ownerId: user.uid,
-        folderId: targetFolderId,
-        name: raw.name,
-        extension: ext,
-        mimeType: raw.type || 'application/octet-stream',
-        category,
-        kind: 'uploaded',
-        mediaAssetId: id,
-        sizeBytes: raw.size,
-        storagePath: `users/${user.uid}/files/${id}`,
-        thumbnailUrl: isImage ? URL.createObjectURL(raw) : undefined,
-        album: isImage ? 'Uploads' : undefined,
-        isFavorite: false,
-        isShared: false,
-        isTrashed: false,
-        trashedAt: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      if (raw.size <= 50 * 1024 * 1024) {
-        void saveMediaBlob(user.uid, id, raw, {
-          name: raw.name,
-          mimeType: raw.type || 'application/octet-stream',
-          sizeBytes: raw.size,
-        });
-      }
-
-      projectedTotalBytes += raw.size;
-    }
-
-    if (added.length > 0) {
-      const logEntry = makeActivityEntry(
-        'uploaded',
-        added.length === 1 ? added[0].name : `${added.length} files`,
-        'file'
-      );
-      setWorkspace((prev) => {
-        if (prev.uid !== user.uid) return prev;
-        return {
-          ...prev,
-          files: [...added, ...prev.files],
-          activityLogs: [logEntry, ...prev.activityLogs],
-        };
-      });
-      pushToast(
-        `Uploaded ${added.length} ${added.length === 1 ? 'file' : 'files'}`,
-        'Added to your personal StoreBet workspace.',
-        'success'
-      );
-    }
+    pushToast(
+      'File uploaded',
+      `"${params.file.name}" saved to Firebase Storage.`,
+      'success'
+    );
   };
 
   const handleCreateDocument = (targetFolderId: string | null) => {
@@ -768,6 +766,19 @@ function AppContent() {
   };
 
   const handleToggleFileFavorite = (fileId: string) => {
+    const cloudTarget = cloudFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (cloudTarget) {
+      const nextFav = !cloudTarget.isFavorite;
+      void updateUserCloudFileMetadata(user.uid, fileId, { isFavorite: nextFav }).catch((err) => {
+        pushToast(
+          'Update failed',
+          err instanceof Error ? err.message : 'Unable to update favorite status.',
+          'error'
+        );
+      });
+      return;
+    }
+
     setWorkspace((prev) => {
       const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
       if (!target) return prev;
@@ -821,6 +832,24 @@ function AppContent() {
   };
 
   const handleRenameFile = (fileId: string, newName: string) => {
+    const cloudTarget = cloudFiles.find((f) => f.id === fileId && f.ownerId === user.uid);
+    if (cloudTarget) {
+      const trimmed = newName.trim();
+      if (!trimmed || trimmed === cloudTarget.name) return;
+      void updateUserCloudFileMetadata(user.uid, fileId, { name: trimmed })
+        .then(() => {
+          pushToast('Renamed', `Updated name to "${trimmed}".`, 'success');
+        })
+        .catch((err) => {
+          pushToast(
+            'Rename failed',
+            err instanceof Error ? err.message : 'Unable to rename file.',
+            'error'
+          );
+        });
+      return;
+    }
+
     const now = new Date().toISOString();
     setWorkspace((prev) => {
       const target = prev.files.find((f) => f.id === fileId && f.ownerId === user.uid);
@@ -850,23 +879,66 @@ function AppContent() {
     pushToast('Renamed', `Updated name to "${newName}".`, 'success');
   };
 
+  const executeDeleteSingleCloudFile = async (file: FileItem): Promise<boolean> => {
+    if (!user.uid || deletingIdsRef.current.has(file.id)) return false;
+
+    deletingIdsRef.current.add(file.id);
+    setDeletingFileIds(new Set(deletingIdsRef.current));
+
+    try {
+      await deleteUserCloudFile(file, user.uid);
+      setPreviewFile((prev) => (prev?.id === file.id ? null : prev));
+      const logEntry = makeActivityEntry('deleted_permanently', file.name, 'file');
+      setWorkspace((prev) =>
+        prev.uid === user.uid
+          ? { ...prev, activityLogs: [logEntry, ...prev.activityLogs] }
+          : prev
+      );
+      return true;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to delete this file from Firebase.';
+      setCloudFilesError(message);
+      pushToast('Delete failed', message, 'error');
+      return false;
+    } finally {
+      deletingIdsRef.current.delete(file.id);
+      setDeletingFileIds(new Set(deletingIdsRef.current));
+    }
+  };
+
   const requestTrashFile = (file: FileItem) => {
     if (file.ownerId !== user.uid) {
       pushToast('Access denied', 'You do not own this file.', 'error');
       return;
     }
+
+    if (file.kind !== 'document') {
+      if (deletingIdsRef.current.has(file.id)) return;
+      setConfirmState({
+        open: true,
+        title: 'Delete file permanently?',
+        message: `"${file.name}" will be permanently deleted from Firebase Storage and removed from your My Files list. This action cannot be undone.`,
+        confirmLabel: 'Delete',
+        onConfirm: () => {
+          void executeDeleteSingleCloudFile(file).then((ok) => {
+            if (ok) {
+              pushToast('File deleted', file.name, 'info');
+            }
+          });
+        },
+      });
+      return;
+    }
+
     setConfirmState({
       open: true,
-      title: `Move ${file.kind === 'document' ? 'document' : 'file'} to Recycle Bin?`,
+      title: 'Move document to Recycle Bin?',
       message: `"${file.name}" will be moved to the Recycle Bin. You can restore it anytime, and it continues counting toward your quota until permanently deleted.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const now = new Date().toISOString();
-        const logEntry = makeActivityEntry(
-          'moved_to_bin',
-          file.name,
-          file.kind === 'document' ? 'document' : 'file'
-        );
+        const logEntry = makeActivityEntry('moved_to_bin', file.name, 'document');
         setWorkspace((prev) => ({
           ...prev,
           files: prev.files.map((f) =>
@@ -1130,29 +1202,28 @@ function AppContent() {
       return { ok: true };
     }
 
-    const storedBlob = await loadMediaBlob(user.uid, file.mediaAssetId || file.id);
-    if (storedBlob) {
-      triggerBlobDownload(storedBlob, file.name);
+    if (downloadingIdsRef.current.has(file.id)) {
+      return { ok: false, reason: `Download already in progress for "${file.name}".` };
+    }
+
+    downloadingIdsRef.current.add(file.id);
+    setDownloadingFileIds(new Set(downloadingIdsRef.current));
+
+    try {
+      await downloadUserCloudFile(file, user.uid);
       return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        reason:
+          err instanceof Error
+            ? err.message
+            : `Unable to download "${file.name}" from Firebase Storage.`,
+      };
+    } finally {
+      downloadingIdsRef.current.delete(file.id);
+      setDownloadingFileIds(new Set(downloadingIdsRef.current));
     }
-
-    if (file.thumbnailUrl && file.thumbnailUrl.startsWith('blob:')) {
-      try {
-        const res = await fetch(file.thumbnailUrl);
-        if (res.ok) {
-          const blob = await res.blob();
-          triggerBlobDownload(blob, file.name);
-          return { ok: true };
-        }
-      } catch {
-        // Fall through to unavailable error
-      }
-    }
-
-    return {
-      ok: false,
-      reason: `Binary data for "${file.name}" is not stored in this browser session.`,
-    };
   };
 
   const handleDownloadSingleFile = async (file: FileItem) => {
@@ -1210,35 +1281,72 @@ function AppContent() {
     setMoveTargetFileIds(fileIds);
   };
 
-  const confirmBulkMoveFiles = (destinationFolderId: string | null) => {
+  const confirmBulkMoveFiles = async (destinationFolderId: string | null) => {
     if (!moveTargetFileIds || moveTargetFileIds.length === 0) return;
-    const result = bulkMoveFilesInWorkspace(
-      workspaceRef.current,
-      user.uid,
-      user.displayName,
-      moveTargetFileIds,
-      destinationFolderId
-    );
+    const selectedIds = Array.from(new Set(moveTargetFileIds));
     setMoveTargetFileIds(null);
 
-    if (result.movedCount === 0) {
-      pushToast('Move failed', result.error || 'Could not move selected items.', 'error');
+    const cloudTargets = cloudFiles.filter(
+      (f) => selectedIds.includes(f.id) && f.ownerId === user.uid
+    );
+    const cloudIdSet = new Set(cloudTargets.map((f) => f.id));
+    const docTargetIds = selectedIds.filter((id) => !cloudIdSet.has(id));
+
+    let movedCount = 0;
+    let rejectedCount = 0;
+    let firstError: string | undefined;
+
+    if (docTargetIds.length > 0) {
+      const result = bulkMoveFilesInWorkspace(
+        workspaceRef.current,
+        user.uid,
+        user.displayName,
+        docTargetIds,
+        destinationFolderId
+      );
+      movedCount += result.movedCount;
+      rejectedCount += result.rejectedCount;
+      firstError = result.error;
+      if (result.movedCount > 0) {
+        const hydrated = { uid: user.uid, ...result.nextState };
+        workspaceRef.current = hydrated;
+        setWorkspace(hydrated);
+      }
+    }
+
+    if (cloudTargets.length > 0) {
+      const settled = await Promise.allSettled(
+        cloudTargets.map((file) =>
+          updateUserCloudFileMetadata(user.uid, file.id, { folderId: destinationFolderId })
+        )
+      );
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          movedCount += 1;
+        } else {
+          rejectedCount += 1;
+          if (!firstError) {
+            firstError =
+              item.reason instanceof Error ? item.reason.message : 'Unable to move cloud file.';
+          }
+        }
+      }
+    }
+
+    if (movedCount === 0) {
+      pushToast('Move failed', firstError || 'Could not move selected items.', 'error');
       return;
     }
 
-    const hydrated = { uid: user.uid, ...result.nextState };
-    workspaceRef.current = hydrated;
-    setWorkspace(hydrated);
-
-    if (result.rejectedCount > 0) {
+    if (rejectedCount > 0) {
       pushToast(
-        `Moved ${result.movedCount} items`,
-        `${result.rejectedCount} unauthorized or invalid items were skipped.`,
+        `Moved ${movedCount} items`,
+        `${rejectedCount} items could not be moved.`,
         'warning'
       );
     } else {
       pushToast(
-        `Moved ${result.movedCount} ${result.movedCount === 1 ? 'item' : 'items'}`,
+        `Moved ${movedCount} ${movedCount === 1 ? 'item' : 'items'}`,
         undefined,
         'success'
       );
@@ -1246,89 +1354,112 @@ function AppContent() {
   };
 
   const handleBulkTrashFiles = (fileIds: string[]) => {
-    if (fileIds.length === 0) return;
-    const count = fileIds.length;
+    const docIds = fileIds.filter((id) => {
+      const match = filesRef.current.find((f) => f.id === id);
+      return match?.kind === 'document';
+    });
+    if (docIds.length === 0) return;
+
+    const count = docIds.length;
     setConfirmState({
       open: true,
-      title: `Move ${count} ${count === 1 ? 'item' : 'items'} to Recycle Bin?`,
-      message: `${count} selected ${count === 1 ? 'item' : 'items'} will be moved to the Recycle Bin. You can restore them later; storage remains counted until permanently deleted.`,
+      title: `Move ${count} ${count === 1 ? 'document' : 'documents'} to Recycle Bin?`,
+      message: `${count} selected ${count === 1 ? 'document' : 'documents'} will be moved to the Recycle Bin. You can restore them later; storage remains counted until permanently deleted.`,
       confirmLabel: 'Move to Bin',
       onConfirm: () => {
         const result = bulkTrashFilesInWorkspace(
           workspaceRef.current,
           user.uid,
           user.displayName,
-          fileIds
+          docIds
         );
         if (result.trashedCount === 0) {
-          pushToast('Action failed', result.error || 'No authorized items selected.', 'error');
+          pushToast('Action failed', result.error || 'No authorized documents selected.', 'error');
           return;
         }
         const hydrated = { uid: user.uid, ...result.nextState };
         workspaceRef.current = hydrated;
         setWorkspace(hydrated);
 
-        if (result.rejectedCount > 0) {
-          pushToast(
-            `Moved ${result.trashedCount} items to Recycle Bin`,
-            `${result.rejectedCount} unauthorized items skipped.`,
-            'warning'
-          );
-        } else {
-          pushToast(
-            `Moved ${result.trashedCount} ${result.trashedCount === 1 ? 'item' : 'items'} to Recycle Bin`,
-            undefined,
-            'info'
-          );
-        }
+        pushToast(
+          `Moved ${result.trashedCount} ${result.trashedCount === 1 ? 'document' : 'documents'} to Recycle Bin`,
+          undefined,
+          'info'
+        );
       },
     });
   };
 
   const handleBulkDeleteFilesForever = (fileIds: string[]) => {
-    if (fileIds.length === 0) return;
-    const count = fileIds.length;
+    const uniqueIds = Array.from(new Set(fileIds));
+    if (uniqueIds.length === 0) return;
+
+    const count = uniqueIds.length;
     setConfirmState({
       open: true,
       title: `Permanently delete ${count} ${count === 1 ? 'item' : 'items'}?`,
-      message: `This will permanently delete ${count} selected ${count === 1 ? 'item' : 'items'} and immediately free their storage quota. This action cannot be undone.`,
+      message: `This will permanently delete ${count} selected ${count === 1 ? 'item' : 'items'} from your cloud storage and immediately free their quota. This action cannot be undone.`,
       confirmLabel: 'Delete Forever',
       onConfirm: () => {
-        const result = bulkDeleteFilesPermanentlyInWorkspace(
-          workspaceRef.current,
-          user.uid,
-          user.displayName,
-          fileIds
-        );
-        if (result.deletedFiles.length === 0) {
-          pushToast('Delete failed', result.error || 'No authorized items selected.', 'error');
-          return;
-        }
-        revokeFileObjectUrls(result.deletedFiles);
-        const hydrated = { uid: user.uid, ...result.nextState };
-        workspaceRef.current = hydrated;
-        setWorkspace(hydrated);
-
-        for (const deleted of result.deletedFiles) {
-          void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
-        }
-        for (const orphanId of result.orphanedAssetIds) {
-          void deleteMediaBlob(user.uid, orphanId);
-        }
-
-        if (result.rejectedCount > 0) {
-          pushToast(
-            `Permanently deleted ${result.deletedFiles.length} items`,
-            `${result.rejectedCount} unauthorized items skipped.`,
-            'warning'
+        void (async () => {
+          const cloudTargets = cloudFiles.filter(
+            (f) => uniqueIds.includes(f.id) && f.ownerId === user.uid
           );
-        } else {
-          pushToast(
-            `Permanently deleted ${result.deletedFiles.length} ${result.deletedFiles.length === 1 ? 'item' : 'items'}`,
-            'Storage quota updated.',
-            'info'
-          );
-        }
+          const cloudIdSet = new Set(cloudTargets.map((f) => f.id));
+          const docIds = uniqueIds.filter((id) => !cloudIdSet.has(id));
+
+          let deletedCount = 0;
+          let failedCount = 0;
+
+          if (docIds.length > 0) {
+            const result = bulkDeleteFilesPermanentlyInWorkspace(
+              workspaceRef.current,
+              user.uid,
+              user.displayName,
+              docIds
+            );
+            deletedCount += result.deletedFiles.length;
+            failedCount += result.rejectedCount;
+            if (result.deletedFiles.length > 0) {
+              revokeFileObjectUrls(result.deletedFiles);
+              const hydrated = { uid: user.uid, ...result.nextState };
+              workspaceRef.current = hydrated;
+              setWorkspace(hydrated);
+
+              for (const deleted of result.deletedFiles) {
+                void deleteMediaBlob(user.uid, deleted.mediaAssetId || deleted.id);
+              }
+              for (const orphanId of result.orphanedAssetIds) {
+                void deleteMediaBlob(user.uid, orphanId);
+              }
+            }
+          }
+
+          for (const cloudFile of cloudTargets) {
+            const ok = await executeDeleteSingleCloudFile(cloudFile);
+            if (ok) {
+              deletedCount += 1;
+            } else {
+              failedCount += 1;
+            }
+          }
+
+          if (deletedCount === 0) {
+            pushToast('Delete failed', 'No selected files could be deleted.', 'error');
+          } else if (failedCount > 0) {
+            pushToast(
+              `Deleted ${deletedCount} items`,
+              `${failedCount} ${failedCount === 1 ? 'item' : 'items'} could not be deleted.`,
+              'warning'
+            );
+          } else {
+            pushToast(
+              `Permanently deleted ${deletedCount} ${deletedCount === 1 ? 'item' : 'items'}`,
+              'Storage quota updated.',
+              'info'
+            );
+          }
+        })();
       },
     });
   };
@@ -1492,6 +1623,11 @@ function AppContent() {
         return null;
       });
       await logout();
+      setCloudFiles([]);
+      setCloudFilesError(null);
+      setCloudFilesLoading(false);
+      setUploadModalOpen(false);
+      setUploadModalInitialFile(null);
       setSearchQuery('');
       setMobileMenuOpen(false);
       setPreviewFile(null);
@@ -1645,24 +1781,10 @@ function AppContent() {
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Hidden Global Upload Input */}
-      <input
-        ref={globalUploadRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleUploadLocalFiles(e.target.files, currentFolderId);
-            e.target.value = '';
-          }
-        }}
-      />
-
       <Sidebar
         activeView={activeView}
         onSelectView={handleSelectView}
-        onTriggerUpload={() => globalUploadRef.current?.click()}
+        onTriggerUpload={() => openUploadModal(null)}
         onLogout={handleLogout}
         totalUsedBytes={totalUsedBytes}
         quotaBytes={user.quotaBytes}
@@ -1689,7 +1811,7 @@ function AppContent() {
           {activeView === 'dashboard' && (
             <DashboardView
               user={user}
-              files={files}
+              files={allFiles}
               mediaAssets={mediaAssets}
               folders={folders}
               notes={notes}
@@ -1703,7 +1825,7 @@ function AppContent() {
                 handleSelectView('notes');
               }}
               onToggleFileFavorite={handleToggleFileFavorite}
-              onTriggerUpload={() => globalUploadRef.current?.click()}
+              onTriggerUpload={() => openUploadModal(null)}
               onTriggerNewFolder={() => setNewFolderModalOpen(true)}
               onTriggerNewNote={handleCreateNote}
             />
@@ -1725,7 +1847,7 @@ function AppContent() {
             ) : (
               <FilesView
                 folders={folders}
-                files={files}
+                files={allFiles}
                 documents={documents}
                 currentFolderId={currentFolderId}
                 onSelectFolder={setCurrentFolderId}
@@ -1739,7 +1861,11 @@ function AppContent() {
                 onTrashFolder={requestTrashFolder}
                 onRenameFile={handleRenameFile}
                 onCreateFolder={handleCreateFolder}
-                onUploadLocalFiles={handleUploadLocalFiles}
+                onOpenUploadModal={openUploadModal}
+                isLoadingFiles={cloudFilesLoading}
+                filesError={cloudFilesError}
+                downloadingFileIds={downloadingFileIds}
+                deletingFileIds={deletingFileIds}
                 onBulkMoveFiles={handleBulkMoveFiles}
                 onBulkDownloadFiles={handleBulkDownloadFiles}
                 onBulkTrashFiles={handleBulkTrashFiles}
@@ -1764,17 +1890,17 @@ function AppContent() {
           {activeView === 'photos' && (
             <PhotosView
               uid={user.uid}
-              files={files}
+              files={allFiles}
               searchQuery={searchQuery}
               onToggleFavorite={handleToggleFileFavorite}
-              onTriggerUpload={() => globalUploadRef.current?.click()}
+              onTriggerUpload={() => openUploadModal(null)}
             />
           )}
 
           {activeView === 'favorites' && (
             <FavoritesView
               folders={folders}
-              files={files}
+              files={allFiles}
               notes={notes}
               searchQuery={searchQuery}
               onOpenFolder={(folderId) => {
@@ -1803,7 +1929,7 @@ function AppContent() {
           {activeView === 'trash' && (
             <TrashView
               folders={folders}
-              files={files}
+              files={documentFiles}
               notes={notes}
               onRestoreFolder={handleRestoreFolder}
               onRestoreFile={handleRestoreFile}
@@ -1827,6 +1953,21 @@ function AppContent() {
 
       <MobileNav activeView={activeView} onSelectView={handleSelectView} />
       <OfflineBanner />
+
+      <UploadFileModal
+        open={uploadModalOpen}
+        isAuthenticated={isAuthenticated}
+        folders={folders}
+        initialFolderId={currentFolderId}
+        initialFile={uploadModalInitialFile}
+        quotaBytes={user.quotaBytes}
+        currentUsedBytes={totalUsedBytes}
+        onClose={() => {
+          setUploadModalOpen(false);
+          setUploadModalInitialFile(null);
+        }}
+        onUploadFile={handleUploadCloudFile}
+      />
 
       {/* New Folder Modal (triggered from Dashboard quick action) */}
       <Modal
@@ -1891,12 +2032,16 @@ function AppContent() {
         confirmLabel="Move Here"
         folders={folders}
         initialFolderId={currentFolderId}
-        onConfirm={confirmBulkMoveFiles}
+        onConfirm={(destinationId) => {
+          void confirmBulkMoveFiles(destinationId);
+        }}
       />
 
       <FilePreviewModal
         uid={user.uid}
         file={previewFile}
+        isDownloading={Boolean(previewFile && downloadingFileIds.has(previewFile.id))}
+        isDeleting={Boolean(previewFile && deletingFileIds.has(previewFile.id))}
         onClose={() => setPreviewFile(null)}
         onToggleFavorite={handleToggleFileFavorite}
         onTrashFile={requestTrashFile}

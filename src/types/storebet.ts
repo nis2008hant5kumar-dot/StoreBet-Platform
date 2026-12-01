@@ -104,6 +104,7 @@ export interface FileItem {
   mediaAssetId?: string;
   sizeBytes: number;
   storagePath: string;
+  downloadURL?: string;
   thumbnailUrl?: string;
   width?: number;
   height?: number;
