@@ -20,6 +20,7 @@ import {
   type UploadTask,
 } from 'firebase/storage';
 import { auth, db, storage } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import type { FileItem } from '../types/storebet';
 import { sanitizeWebUrl } from '../utils/sanitize';
 import {
@@ -74,6 +75,7 @@ export function subscribeToUserCloudFiles(
     return () => {};
   }
 
+  const path = `users/${uid}/files`;
   const filesCollection = collection(db, 'users', uid, 'files');
   const filesQuery = query(filesCollection, orderBy('createdAt', 'desc'));
 
@@ -87,6 +89,7 @@ export function subscribeToUserCloudFiles(
     },
     (error) => {
       onError(mapFirebaseFileError(error, 'listen'));
+      handleFirestoreError(error, OperationType.LIST, path);
     }
   );
 }
@@ -271,7 +274,7 @@ export async function uploadUserCloudFile(
     });
   } catch (err) {
     await deleteObject(storageRef).catch(() => undefined);
-    throw new Error(mapFirebaseFileError(err, 'metadata'));
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/files/${fileId}`);
   }
 
   return { fileId, storagePath, downloadURL };
@@ -420,6 +423,7 @@ export async function deleteUserCloudFile(
     throw new Error('Access denied. You cannot delete another user’s file.');
   }
 
+  const fileDocPath = `users/${currentUid}/files/${file.id}`;
   const fileDocRef = doc(db, 'users', currentUid, 'files', file.id);
   let resolvedStoragePath = file.storagePath;
 
@@ -432,7 +436,7 @@ export async function deleteUserCloudFile(
       }
     }
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.GET, fileDocPath);
   }
 
   if (!isOwnedStoragePath(currentUid, resolvedStoragePath)) {
@@ -455,7 +459,7 @@ export async function deleteUserCloudFile(
   try {
     await deleteDoc(fileDocRef);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.DELETE, fileDocPath);
   }
 }
 
@@ -493,6 +497,6 @@ export async function updateUserCloudFileMetadata(
   try {
     await updateDoc(fileDocRef, updatePayload);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'metadata'));
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/files/${fileId}`);
   }
 }

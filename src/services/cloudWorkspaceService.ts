@@ -13,6 +13,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import type {
   AccountOnboardingProfile,
   ActivityLog,
@@ -148,6 +149,7 @@ export function subscribeToUserAccountProfile(
     return () => {};
   }
 
+  const userPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
   return onSnapshot(
     userRef,
@@ -166,6 +168,7 @@ export function subscribeToUserAccountProfile(
           ? String((error as { code?: unknown }).code || '')
           : '';
       onError(mapFirebaseFileError(error, 'sync'), code);
+      handleFirestoreError(error, OperationType.GET, userPath);
     }
   );
 }
@@ -179,6 +182,7 @@ export async function saveUserAccountProfile(
   if (!clean) {
     throw new Error('Invalid profile data.');
   }
+  const userPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
   const payload = {
     ownerId: uid,
@@ -189,7 +193,7 @@ export async function saveUserAccountProfile(
   try {
     await setDoc(userRef, payload, { merge: true });
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.WRITE, userPath);
   }
 }
 
@@ -202,6 +206,7 @@ export function subscribeToUserFolders(
     onFolders([]);
     return () => {};
   }
+  const foldersPath = `users/${uid}/folders`;
   const foldersQuery = query(
     collection(db, 'users', uid, 'folders'),
     orderBy('updatedAt', 'desc')
@@ -216,6 +221,7 @@ export function subscribeToUserFolders(
     },
     (error) => {
       onError(mapFirebaseFileError(error, 'sync'));
+      handleFirestoreError(error, OperationType.LIST, foldersPath);
     }
   );
 }
@@ -229,7 +235,7 @@ export async function saveUserFolder(uid: string, folder: FolderItem): Promise<v
   try {
     await setDoc(doc(db, 'users', uid, 'folders', folder.id), payload);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/folders/${folder.id}`);
   }
 }
 
@@ -245,7 +251,7 @@ export async function updateUserFolder(
       updatedAt: patch.updatedAt || new Date().toISOString(),
     });
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/folders/${folderId}`);
   }
 }
 
@@ -254,7 +260,7 @@ export async function deleteUserFolderForever(uid: string, folderId: string): Pr
   try {
     await deleteDoc(doc(db, 'users', uid, 'folders', folderId));
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/folders/${folderId}`);
   }
 }
 
@@ -267,6 +273,7 @@ export function subscribeToUserNotes(
     onNotes([]);
     return () => {};
   }
+  const notesPath = `users/${uid}/notes`;
   const notesQuery = query(
     collection(db, 'users', uid, 'notes'),
     orderBy('updatedAt', 'desc')
@@ -281,6 +288,7 @@ export function subscribeToUserNotes(
     },
     (error) => {
       onError(mapFirebaseFileError(error, 'sync'));
+      handleFirestoreError(error, OperationType.LIST, notesPath);
     }
   );
 }
@@ -295,7 +303,7 @@ export async function saveUserNote(uid: string, note: NoteItem): Promise<void> {
   try {
     await setDoc(doc(db, 'users', uid, 'notes', note.id), payload);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/notes/${note.id}`);
   }
 }
 
@@ -313,7 +321,7 @@ export async function updateUserNote(
   try {
     await updateDoc(doc(db, 'users', uid, 'notes', noteId), updatePayload);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/notes/${noteId}`);
   }
 }
 
@@ -322,7 +330,7 @@ export async function deleteUserNoteForever(uid: string, noteId: string): Promis
   try {
     await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/notes/${noteId}`);
   }
 }
 
@@ -335,6 +343,7 @@ export function subscribeToUserDocuments(
     onDocuments([]);
     return () => {};
   }
+  const docsPath = `users/${uid}/documents`;
   const docsQuery = query(
     collection(db, 'users', uid, 'documents'),
     orderBy('updatedAt', 'desc')
@@ -349,6 +358,7 @@ export function subscribeToUserDocuments(
     },
     (error) => {
       onError(mapFirebaseFileError(error, 'sync'));
+      handleFirestoreError(error, OperationType.LIST, docsPath);
     }
   );
 }
@@ -373,7 +383,7 @@ export async function saveUserDocument(
     await setDoc(doc(db, 'users', uid, 'documents', payload.id), payload);
     return payload;
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/documents/${payload.id}`);
   }
 }
 
@@ -399,7 +409,7 @@ export async function updateUserDocumentFields(
   try {
     await updateDoc(doc(db, 'users', uid, 'documents', documentId), nextPatch);
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/documents/${documentId}`);
   }
 }
 
@@ -408,7 +418,7 @@ export async function deleteUserDocumentForever(uid: string, documentId: string)
   try {
     await deleteDoc(doc(db, 'users', uid, 'documents', documentId));
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/documents/${documentId}`);
   }
 }
 
@@ -431,7 +441,7 @@ export async function batchUpdateUserDocuments(
   try {
     await batch.commit();
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'sync'));
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/documents`);
   }
 }
 
@@ -448,7 +458,7 @@ export async function batchDeleteUserDocumentsForever(
   try {
     await batch.commit();
   } catch (err) {
-    throw new Error(mapFirebaseFileError(err, 'delete'));
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/documents`);
   }
 }
 
@@ -461,6 +471,7 @@ export function subscribeToUserActivityLogs(
     onLogs([]);
     return () => {};
   }
+  const logsPath = `users/${uid}/activityLogs`;
   const logsQuery = query(
     collection(db, 'users', uid, 'activityLogs'),
     orderBy('timestamp', 'desc'),
@@ -476,18 +487,20 @@ export function subscribeToUserActivityLogs(
     },
     (error) => {
       onError?.(mapFirebaseFileError(error, 'sync'));
+      handleFirestoreError(error, OperationType.LIST, logsPath);
     }
   );
 }
 
 export async function appendUserActivityLog(uid: string, entry: ActivityLog): Promise<void> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const logPath = `users/${uid}/activityLogs/${entry.id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'activityLogs', entry.id), {
       ...entry,
       ownerId: uid,
     });
-  } catch {
-    // Non-blocking activity audit trail
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, logPath);
   }
 }

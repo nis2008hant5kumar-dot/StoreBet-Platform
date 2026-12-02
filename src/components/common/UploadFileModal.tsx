@@ -13,6 +13,7 @@ import type { CloudUploadPhase } from '../../services/cloudFilesService';
 import { MAX_CLOUD_UPLOAD_BYTES } from '../../services/cloudFilesService';
 import { formatBytes } from '../../utils/formatters';
 import { STOREBET_FIELD_CLASS } from '../../utils/inputStyles';
+import { formatFirestoreUiError } from '../../lib/firestoreErrors';
 import { Modal } from './Modal';
 
 export interface UploadModalSubmitParams {
@@ -207,7 +208,7 @@ export const UploadFileModal: React.FC<UploadFileModalProps> = ({
       submittingRef.current = false;
       setIsUploading(false);
       setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to complete upload. Please try again.'
+        formatFirestoreUiError(err, 'Unable to complete upload. Please try again.', 'metadata')
       );
     }
   };

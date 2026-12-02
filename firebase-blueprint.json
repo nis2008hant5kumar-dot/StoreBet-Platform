@@ -1,0 +1,406 @@
+{
+  "entities": {
+    "UserWorkspaceRoot": {
+      "title": "UserWorkspaceRoot",
+      "description": "Root personal workspace profile and migration state for an authenticated StoreBet user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "accountProfile": {
+          "type": "object",
+          "description": "Structured onboarding and personal profile metadata."
+        },
+        "migration": {
+          "type": "object",
+          "description": "Idempotent local-to-cloud workspace migration checkpoint."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server timestamp of the latest profile or migration update."
+        }
+      },
+      "required": ["ownerId", "updatedAt"]
+    },
+    "CloudFile": {
+      "title": "CloudFile",
+      "description": "Metadata record for a user-uploaded file stored in Firebase Cloud Storage.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Original display filename."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 600,
+          "pattern": "^user_uploads/[a-zA-Z0-9_\\-]+/.+$",
+          "description": "Owned Firebase Cloud Storage path under user_uploads/{uid}/."
+        },
+        "downloadURL": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 10,
+          "maxLength": 2048,
+          "pattern": "^https://.+$",
+          "description": "HTTPS download URL returned by Firebase Storage."
+        },
+        "size": {
+          "type": "integer",
+          "description": "File size in bytes (0 to 104857600)."
+        },
+        "type": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "MIME content type."
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Parent folder document ID or null for root."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the file is starred by the owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "storagePath",
+        "downloadURL",
+        "size",
+        "type",
+        "folderId",
+        "isFavorite",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Hierarchical folder inside a user's StoreBet My Files workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "colorTone": {
+          "type": "string",
+          "enum": ["blue", "slate", "emerald", "amber"]
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "isTrashed": {
+          "type": "boolean"
+        },
+        "trashedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "parentId",
+        "name",
+        "colorTone",
+        "isFavorite",
+        "isTrashed",
+        "trashedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Personal Markdown-friendly note stored in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500000
+        },
+        "tags": {
+          "type": "array"
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "isTrashed": {
+          "type": "boolean"
+        },
+        "trashedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "folderId",
+        "title",
+        "content",
+        "tags",
+        "isFavorite",
+        "isTrashed",
+        "trashedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RichDocument": {
+      "title": "RichDocument",
+      "description": "Block-based StoreBet rich document synced in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "blocks": {
+          "type": "array"
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "isTrashed": {
+          "type": "boolean"
+        },
+        "trashedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "folderId",
+        "title",
+        "subtitle",
+        "blocks",
+        "isFavorite",
+        "isTrashed",
+        "trashedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActivityLogEntry": {
+      "title": "ActivityLogEntry",
+      "description": "Immutable workspace activity audit entry for a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "uploaded",
+            "created_folder",
+            "created_document",
+            "edited_document",
+            "edited_note",
+            "shared",
+            "favorited",
+            "moved",
+            "moved_to_bin",
+            "restored",
+            "deleted_permanently"
+          ]
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["file", "folder", "note", "document", "share"]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "actorName",
+        "action",
+        "targetName",
+        "targetType",
+        "timestamp"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserWorkspaceRoot"
+      },
+      "description": "Private user workspace root containing onboarding profile and migration state."
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": {
+        "$ref": "#/entities/CloudFile"
+      },
+      "description": "Metadata documents for files uploaded by the user to Firebase Storage."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": {
+        "$ref": "#/entities/Folder"
+      },
+      "description": "Personal folder hierarchy items owned by the user."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": {
+        "$ref": "#/entities/Note"
+      },
+      "description": "Personal notes owned by the user."
+    },
+    "/users/{userId}/documents/{documentId}": {
+      "schema": {
+        "$ref": "#/entities/RichDocument"
+      },
+      "description": "StoreBet rich documents owned by the user."
+    },
+    "/users/{userId}/activityLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/ActivityLogEntry"
+      },
+      "description": "Personal activity audit trail entries owned by the user."
+    }
+  }
+}

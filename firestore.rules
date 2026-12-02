@@ -2,75 +2,526 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened security primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
-      return request.auth != null && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedSignedIn() && request.auth.uid == userId;
+    }
+
+    function folderExists(userId, folderId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/folders/$(folderId));
+    }
+
+    function isValidAccountProfile(profile, userId) {
+      return profile is map
+        && profile.keys().hasAll([
+          'ownerId',
+          'onboardingCompleted',
+          'completedAt',
+          'fullName',
+          'dateOfBirth',
+          'hasCustomAvatar',
+          'userCategory',
+          'occupation',
+          'occupationCustom',
+          'primaryUses',
+          'primaryUseCustom',
+          'updatedAt'
+        ])
+        && profile.keys().hasOnly([
+          'ownerId',
+          'onboardingCompleted',
+          'completedAt',
+          'fullName',
+          'dateOfBirth',
+          'hasCustomAvatar',
+          'customAvatarUrl',
+          'customAvatarStoragePath',
+          'userCategory',
+          'occupation',
+          'occupationCustom',
+          'primaryUses',
+          'primaryUseCustom',
+          'updatedAt'
+        ])
+        && profile.ownerId == userId
+        && profile.onboardingCompleted is bool
+        && (profile.completedAt == null || (profile.completedAt is string && profile.completedAt.size() <= 64))
+        && profile.fullName is string
+        && profile.fullName.size() >= 2
+        && profile.fullName.size() <= 100
+        && (profile.dateOfBirth == null || (profile.dateOfBirth is string && profile.dateOfBirth.size() == 10))
+        && profile.hasCustomAvatar is bool
+        && (!('customAvatarUrl' in profile) || (
+          profile.customAvatarUrl is string
+          && profile.customAvatarUrl.size() <= 2048
+          && profile.customAvatarUrl.matches('^https?://.*')
+        ))
+        && (!('customAvatarStoragePath' in profile) || (
+          profile.customAvatarStoragePath is string
+          && profile.customAvatarStoragePath.size() <= 600
+          && profile.customAvatarStoragePath.matches('^user_uploads/' + userId + '/.*')
+          && !profile.customAvatarStoragePath.matches('.*\\.\\..*')
+        ))
+        && (profile.userCategory == null || (profile.userCategory is string && profile.userCategory.size() <= 80))
+        && (profile.occupation == null || (profile.occupation is string && profile.occupation.size() <= 80))
+        && profile.occupationCustom is string
+        && profile.occupationCustom.size() <= 120
+        && profile.primaryUses is list
+        && profile.primaryUses.size() <= 7
+        && profile.primaryUses.hasOnly([
+          'Personal file storage',
+          'Study notes and learning materials',
+          'Work documents',
+          'Photos and media',
+          'Project resources',
+          'Sharing files',
+          'Other'
+        ])
+        && profile.primaryUseCustom is string
+        && profile.primaryUseCustom.size() <= 120
+        && profile.updatedAt is string
+        && profile.updatedAt.size() >= 10
+        && profile.updatedAt.size() <= 64;
+    }
+
+    function isValidMigrationInfo(mig) {
+      return mig is map
+        && mig.keys().hasAll(['version', 'completedAt', 'status'])
+        && mig.keys().hasOnly(['version', 'completedAt', 'status'])
+        && mig.version is int
+        && mig.version >= 1
+        && mig.completedAt is string
+        && mig.completedAt.size() <= 64
+        && mig.status in ['completed', 'partial'];
+    }
+
+    function isValidUserWorkspaceRoot(data, userId) {
+      return data.keys().hasAll(['ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'accountProfile', 'migration', 'updatedAt'])
+        && data.ownerId == userId
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && (!('accountProfile' in data) || isValidAccountProfile(data.accountProfile, userId))
+        && (!('migration' in data) || isValidMigrationInfo(data.migration));
+    }
+
+    function isValidCloudFile(data, userId) {
+      return data.keys().hasAll([
+          'name',
+          'storagePath',
+          'downloadURL',
+          'size',
+          'type',
+          'folderId',
+          'isFavorite',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'storagePath',
+          'downloadURL',
+          'size',
+          'type',
+          'folderId',
+          'isFavorite',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 300
+        && data.storagePath is string
+        && data.storagePath.size() >= 15
+        && data.storagePath.size() <= 600
+        && data.storagePath.matches('^user_uploads/' + userId + '/.*')
+        && !data.storagePath.matches('.*\\.\\..*')
+        && data.downloadURL is string
+        && data.downloadURL.size() >= 10
+        && data.downloadURL.size() <= 2048
+        && data.downloadURL.matches('^https://.*')
+        && data.size is int
+        && data.size >= 0
+        && data.size <= 104857600
+        && data.type is string
+        && data.type.size() <= 200
+        && (data.folderId == null || isValidId(data.folderId))
+        && data.isFavorite is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidFolder(data, userId, folderId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'parentId',
+          'name',
+          'colorTone',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'parentId',
+          'name',
+          'colorTone',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == folderId
+        && data.ownerId == userId
+        && (data.parentId == null || (isValidId(data.parentId) && data.parentId != folderId))
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.colorTone in ['blue', 'slate', 'emerald', 'amber']
+        && data.isFavorite is bool
+        && data.isTrashed is bool
+        && (data.trashedAt == null || (data.trashedAt is string && data.trashedAt.size() <= 64))
+        && data.createdAt is string
+        && data.createdAt.size() >= 10
+        && data.createdAt.size() <= 64
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 10
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidNote(data, userId, noteId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'folderId',
+          'title',
+          'content',
+          'tags',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'folderId',
+          'title',
+          'content',
+          'tags',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == noteId
+        && data.ownerId == userId
+        && (data.folderId == null || isValidId(data.folderId))
+        && data.title is string
+        && data.title.size() <= 200
+        && data.content is string
+        && data.content.size() <= 500000
+        && data.tags is list
+        && data.tags.size() <= 20
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 64))
+        && data.isFavorite is bool
+        && data.isTrashed is bool
+        && (data.trashedAt == null || (data.trashedAt is string && data.trashedAt.size() <= 64))
+        && data.createdAt is string
+        && data.createdAt.size() >= 10
+        && data.createdAt.size() <= 64
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 10
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidRichDocument(data, userId, documentId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'folderId',
+          'title',
+          'subtitle',
+          'blocks',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'folderId',
+          'title',
+          'subtitle',
+          'blocks',
+          'isFavorite',
+          'isTrashed',
+          'trashedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == documentId
+        && data.ownerId == userId
+        && (data.folderId == null || isValidId(data.folderId))
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 240
+        && data.subtitle is string
+        && data.subtitle.size() <= 500
+        && data.blocks is list
+        && data.blocks.size() >= 1
+        && data.blocks.size() <= 500
+        && data.blocks[0] is map
+        && data.isFavorite is bool
+        && data.isTrashed is bool
+        && (data.trashedAt == null || (data.trashedAt is string && data.trashedAt.size() <= 64))
+        && data.createdAt is string
+        && data.createdAt.size() >= 10
+        && data.createdAt.size() <= 64
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 10
+        && data.updatedAt.size() <= 64;
+    }
+
+    function isValidActivityLog(data, userId, logId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'actorName',
+          'action',
+          'targetName',
+          'targetType',
+          'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'actorName',
+          'action',
+          'targetName',
+          'targetType',
+          'timestamp'
+        ])
+        && data.id == logId
+        && data.ownerId == userId
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 160
+        && data.action in [
+          'uploaded',
+          'created_folder',
+          'created_document',
+          'edited_document',
+          'edited_note',
+          'shared',
+          'favorited',
+          'moved',
+          'moved_to_bin',
+          'restored',
+          'deleted_permanently'
+        ]
+        && data.targetName is string
+        && data.targetName.size() >= 1
+        && data.targetName.size() <= 300
+        && data.targetType in ['file', 'folder', 'note', 'document', 'share']
+        && data.timestamp is string
+        && data.timestamp.size() >= 10
+        && data.timestamp.size() <= 64;
     }
 
     match /users/{userId} {
-      allow read, delete: if isOwner(userId);
-      allow create, update: if isOwner(userId)
-        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      // Strict PII isolation: single-doc owner read only, never list /users
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserWorkspaceRoot(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserWorkspaceRoot(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['accountProfile', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['migration', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['accountProfile', 'migration', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
 
       match /files/{fileId} {
-        allow read, delete: if isOwner(userId);
-        allow create: if isOwner(userId)
-          && request.resource.data.keys().hasAll([
-            'name',
-            'storagePath',
-            'downloadURL',
-            'size',
-            'type',
-            'folderId',
-            'createdAt'
-          ])
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && request.resource.data.size is int
-          && request.resource.data.size >= 0
-          && request.resource.data.size <= 104857600
-          && request.resource.data.type is string
-          && request.resource.data.downloadURL is string
-          && request.resource.data.storagePath is string
-          && request.resource.data.storagePath.matches('^user_uploads/' + userId + '/.*');
-
-        allow update: if isOwner(userId)
-          && request.resource.data.storagePath == resource.data.storagePath
-          && request.resource.data.size == resource.data.size
-          && request.resource.data.createdAt == resource.data.createdAt;
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(fileId)
+          && isVerifiedOwner(userId)
+          && isValidCloudFile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && (incoming().folderId == null || folderExists(userId, incoming().folderId));
+        allow update: if isValidId(userId)
+          && isValidId(fileId)
+          && isVerifiedOwner(userId)
+          && isValidCloudFile(incoming(), userId)
+          && incoming().storagePath == existing().storagePath
+          && incoming().downloadURL == existing().downloadURL
+          && incoming().size == existing().size
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().folderId == existing().folderId
+            || incoming().folderId == null
+            || folderExists(userId, incoming().folderId)
+          )
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'isFavorite', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(fileId) && isVerifiedOwner(userId);
       }
 
       match /folders/{folderId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && request.resource.data.ownerId == userId
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0;
+        allow get: if isValidId(userId) && isValidId(folderId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(folderId)
+          && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), userId, folderId)
+          && (incoming().parentId == null || folderExists(userId, incoming().parentId));
+        allow update: if isValidId(userId)
+          && isValidId(folderId)
+          && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), userId, folderId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().parentId == existing().parentId
+            || incoming().parentId == null
+            || folderExists(userId, incoming().parentId)
+          )
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['parentId', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isTrashed', 'trashedAt', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentId', 'colorTone', 'isFavorite', 'isTrashed', 'trashedAt', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId);
       }
 
       match /notes/{noteId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && request.resource.data.ownerId == userId
-          && request.resource.data.title is string;
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(noteId)
+          && isVerifiedOwner(userId)
+          && isValidNote(incoming(), userId, noteId)
+          && (incoming().folderId == null || folderExists(userId, incoming().folderId));
+        allow update: if isValidId(userId)
+          && isValidId(noteId)
+          && isVerifiedOwner(userId)
+          && isValidNote(incoming(), userId, noteId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().folderId == existing().folderId
+            || incoming().folderId == null
+            || folderExists(userId, incoming().folderId)
+          )
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'tags', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isTrashed', 'trashedAt', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'tags', 'folderId', 'isFavorite', 'isTrashed', 'trashedAt', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId);
       }
 
       match /documents/{documentId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && request.resource.data.ownerId == userId
-          && request.resource.data.title is string
-          && request.resource.data.blocks is list;
+        allow get: if isValidId(userId) && isValidId(documentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(documentId)
+          && isVerifiedOwner(userId)
+          && isValidRichDocument(incoming(), userId, documentId)
+          && (incoming().folderId == null || folderExists(userId, incoming().folderId));
+        allow update: if isValidId(userId)
+          && isValidId(documentId)
+          && isVerifiedOwner(userId)
+          && isValidRichDocument(incoming(), userId, documentId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().folderId == existing().folderId
+            || incoming().folderId == null
+            || folderExists(userId, incoming().folderId)
+          )
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isTrashed', 'trashedAt', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'folderId', 'blocks', 'isFavorite', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'folderId', 'blocks', 'isFavorite', 'isTrashed', 'trashedAt', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(documentId) && isVerifiedOwner(userId);
       }
 
       match /activityLogs/{logId} {
-        allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-          && request.resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(logId)
+          && isVerifiedOwner(userId)
+          && isValidActivityLog(incoming(), userId, logId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isVerifiedOwner(userId);
       }
-    }
-
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }

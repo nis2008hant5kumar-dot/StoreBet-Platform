@@ -1,5 +1,10 @@
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import {
+  formatFirestoreUiError,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firestoreErrors';
 import type {
   AccountOnboardingProfile,
   DocumentBlock,
@@ -21,6 +26,18 @@ import {
 } from './cloudFilesService';
 
 const MIGRATION_CHECKPOINT_PREFIX = 'storebet:migration:v1:';
+
+async function withFirestoreContext<T>(
+  operationType: OperationType,
+  path: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    handleFirestoreError(err, operationType, path);
+  }
+}
 
 export type MigrationStatus = 'idle' | 'running' | 'completed' | 'partial' | 'error';
 
@@ -145,8 +162,11 @@ export async function migrateLocalWorkspaceToCloud(
   try {
     // 1. Migrate Account Onboarding Profile -> users/{uid}
     if (localState.accountProfile && localState.accountProfile.ownerId === uid) {
+      const userPath = `users/${uid}`;
       const userRef = doc(db, 'users', uid);
-      const userSnap = await getDoc(userRef);
+      const userSnap = await withFirestoreContext(OperationType.GET, userPath, () =>
+        getDoc(userRef)
+      );
       const cloudProfile = userSnap.exists()
         ? sanitizeLoadedAccountProfile(
             (userSnap.data() as Record<string, unknown>).accountProfile,
@@ -184,14 +204,16 @@ export async function migrateLocalWorkspaceToCloud(
           }
         }
 
-        await setDoc(
-          userRef,
-          {
-            ownerId: uid,
-            accountProfile: nextProfile,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
+        await withFirestoreContext(OperationType.WRITE, userPath, () =>
+          setDoc(
+            userRef,
+            {
+              ownerId: uid,
+              accountProfile: nextProfile,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
         );
         migratedCount += 1;
       } else {
@@ -202,14 +224,19 @@ export async function migrateLocalWorkspaceToCloud(
     // 2. Migrate Folders -> users/{uid}/folders/{folderId}
     for (const folder of localState.folders) {
       if (folder.ownerId !== uid) continue;
+      const folderPath = `users/${uid}/folders/${folder.id}`;
       const folderRef = doc(db, 'users', uid, 'folders', folder.id);
-      const existingSnap = await getDoc(folderRef);
+      const existingSnap = await withFirestoreContext(OperationType.GET, folderPath, () =>
+        getDoc(folderRef)
+      );
       const cloudUpdatedAt = existingSnap.exists()
         ? resolveTimestampIso((existingSnap.data() as Record<string, unknown>).updatedAt)
         : undefined;
 
       if (shouldMigrateRecord(folder.updatedAt, cloudUpdatedAt)) {
-        await setDoc(folderRef, { ...folder, ownerId: uid });
+        await withFirestoreContext(OperationType.WRITE, folderPath, () =>
+          setDoc(folderRef, { ...folder, ownerId: uid })
+        );
         migratedCount += 1;
       } else {
         skippedCount += 1;
@@ -226,14 +253,17 @@ export async function migrateLocalWorkspaceToCloud(
         continue;
       }
 
+      const notePath = `users/${uid}/notes/${note.id}`;
       const noteRef = doc(db, 'users', uid, 'notes', note.id);
-      const existingSnap = await getDoc(noteRef);
+      const existingSnap = await withFirestoreContext(OperationType.GET, notePath, () =>
+        getDoc(noteRef)
+      );
       const cloudUpdatedAt = existingSnap.exists()
         ? resolveTimestampIso((existingSnap.data() as Record<string, unknown>).updatedAt)
         : undefined;
 
       if (shouldMigrateRecord(note.updatedAt, cloudUpdatedAt)) {
-        await setDoc(noteRef, payload);
+        await withFirestoreContext(OperationType.WRITE, notePath, () => setDoc(noteRef, payload));
         migratedCount += 1;
       } else {
         skippedCount += 1;
@@ -244,8 +274,11 @@ export async function migrateLocalWorkspaceToCloud(
     for (const documentItem of localState.documents) {
       if (documentItem.ownerId !== uid) continue;
 
+      const docPath = `users/${uid}/documents/${documentItem.id}`;
       const docRef = doc(db, 'users', uid, 'documents', documentItem.id);
-      const existingSnap = await getDoc(docRef);
+      const existingSnap = await withFirestoreContext(OperationType.GET, docPath, () =>
+        getDoc(docRef)
+      );
       const cloudUpdatedAt = existingSnap.exists()
         ? resolveTimestampIso((existingSnap.data() as Record<string, unknown>).updatedAt)
         : undefined;
@@ -301,16 +334,19 @@ export async function migrateLocalWorkspaceToCloud(
         continue;
       }
 
-      await setDoc(docRef, payload);
+      await withFirestoreContext(OperationType.WRITE, docPath, () => setDoc(docRef, payload));
       migratedCount += 1;
     }
 
     // 5. Migrate recent local activity logs (up to 25 entries, create-if-missing)
     for (const logEntry of localState.activityLogs.slice(0, 25)) {
+      const logPath = `users/${uid}/activityLogs/${logEntry.id}`;
       const logRef = doc(db, 'users', uid, 'activityLogs', logEntry.id);
-      const snap = await getDoc(logRef);
+      const snap = await withFirestoreContext(OperationType.GET, logPath, () => getDoc(logRef));
       if (!snap.exists()) {
-        await setDoc(logRef, { ...logEntry, ownerId: uid });
+        await withFirestoreContext(OperationType.CREATE, logPath, () =>
+          setDoc(logRef, { ...logEntry, ownerId: uid })
+        );
       }
     }
 
@@ -321,18 +357,20 @@ export async function migrateLocalWorkspaceToCloud(
         completedAt,
         signature,
       });
-      await setDoc(
-        doc(db, 'users', uid),
-        {
-          ownerId: uid,
-          migration: {
-            version: 1,
-            completedAt,
-            status: 'completed',
+      await withFirestoreContext(OperationType.WRITE, `users/${uid}`, () =>
+        setDoc(
+          doc(db, 'users', uid),
+          {
+            ownerId: uid,
+            migration: {
+              version: 1,
+              completedAt,
+              status: 'completed',
+            },
+            updatedAt: serverTimestamp(),
           },
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
+          { merge: true }
+        )
       );
       return {
         status: 'completed',
@@ -359,7 +397,11 @@ export async function migrateLocalWorkspaceToCloud(
       skippedCount,
       failedCount,
       warnings,
-      error: mapFirebaseFileError(err, 'sync'),
+      error: formatFirestoreUiError(
+        err,
+        mapFirebaseFileError(err, 'sync'),
+        'sync'
+      ),
     };
   }
 }

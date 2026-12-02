@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { formatFirestoreUiError } from './lib/firestoreErrors';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import {
   DEFAULT_PLAN_LABEL,
   DEFAULT_QUOTA_BYTES,
@@ -752,7 +754,7 @@ function AppContent() {
         targetType,
         timestamp: new Date().toISOString(),
       };
-      void appendUserActivityLog(user.uid, entry);
+      void appendUserActivityLog(user.uid, entry).catch(() => undefined);
     },
     [user.uid, user.displayName]
   );
@@ -879,7 +881,7 @@ function AppContent() {
     } catch (err) {
       pushToast(
         'Unable to create document',
-        err instanceof Error ? err.message : 'Cloud Firestore write failed.',
+        formatFirestoreUiError(err, 'Cloud Firestore write failed.'),
         'error'
       );
     }
@@ -991,8 +993,10 @@ function AppContent() {
       } catch (err) {
         return {
           ok: false,
-          error:
-            err instanceof Error ? err.message : 'Unable to save document to Cloud Firestore.',
+          error: formatFirestoreUiError(
+            err,
+            'Unable to save document to Cloud Firestore.'
+          ),
         };
       }
     },
@@ -1042,7 +1046,7 @@ function AppContent() {
     } catch (err) {
       pushToast(
         'Folder creation failed',
-        err instanceof Error ? err.message : 'Unable to save folder to Cloud Firestore.',
+        formatFirestoreUiError(err, 'Unable to save folder to Cloud Firestore.'),
         'error'
       );
     }
@@ -1075,7 +1079,7 @@ function AppContent() {
     } catch (err) {
       pushToast(
         'Note creation failed',
-        err instanceof Error ? err.message : 'Unable to save note to Cloud Firestore.',
+        formatFirestoreUiError(err, 'Unable to save note to Cloud Firestore.'),
         'error'
       );
     }
@@ -1093,7 +1097,7 @@ function AppContent() {
     void updateUserNote(user.uid, noteId, { ...updates, updatedAt }).catch((err) => {
       pushToast(
         'Note sync failed',
-        err instanceof Error ? err.message : 'Unable to save note changes to Cloud Firestore.',
+        formatFirestoreUiError(err, 'Unable to save note changes to Cloud Firestore.'),
         'error'
       );
     });
@@ -1106,7 +1110,7 @@ function AppContent() {
       void updateUserCloudFileMetadata(user.uid, fileId, { isFavorite: nextFav }).catch((err) => {
         pushToast(
           'Update failed',
-          err instanceof Error ? err.message : 'Unable to update favorite status.',
+          formatFirestoreUiError(err, 'Unable to update favorite status.'),
           'error'
         );
       });
@@ -1121,7 +1125,7 @@ function AppContent() {
       void updateUserDocumentFields(user.uid, targetDoc.id, { isFavorite: nextFav }).catch((err) => {
         pushToast(
           'Update failed',
-          err instanceof Error ? err.message : 'Unable to update favorite status.',
+          formatFirestoreUiError(err, 'Unable to update favorite status.'),
           'error'
         );
       });
@@ -1138,7 +1142,7 @@ function AppContent() {
     }).catch((err) => {
       pushToast(
         'Update failed',
-        err instanceof Error ? err.message : 'Unable to update favorite status.',
+        formatFirestoreUiError(err, 'Unable to update favorite status.'),
         'error'
       );
     });
@@ -1150,7 +1154,7 @@ function AppContent() {
     void updateUserFolder(user.uid, folderId, { isFavorite: !target.isFavorite }).catch((err) => {
       pushToast(
         'Update failed',
-        err instanceof Error ? err.message : 'Unable to update folder favorite status.',
+        formatFirestoreUiError(err, 'Unable to update folder favorite status.'),
         'error'
       );
     });
@@ -1162,7 +1166,7 @@ function AppContent() {
     void updateUserNote(user.uid, noteId, { isFavorite: !target.isFavorite }).catch((err) => {
       pushToast(
         'Update failed',
-        err instanceof Error ? err.message : 'Unable to update note favorite status.',
+        formatFirestoreUiError(err, 'Unable to update note favorite status.'),
         'error'
       );
     });
@@ -1182,7 +1186,7 @@ function AppContent() {
         .catch((err) => {
           pushToast(
             'Rename failed',
-            err instanceof Error ? err.message : 'Unable to rename file.',
+            formatFirestoreUiError(err, 'Unable to rename file.'),
             'error'
           );
         });
@@ -1202,7 +1206,7 @@ function AppContent() {
         .catch((err) => {
           pushToast(
             'Rename failed',
-            err instanceof Error ? err.message : 'Unable to rename document.',
+            formatFirestoreUiError(err, 'Unable to rename document.'),
             'error'
           );
         });
@@ -1221,8 +1225,11 @@ function AppContent() {
       recordCloudActivity('deleted_permanently', file.name, 'file');
       return true;
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Unable to delete this file from Firebase.';
+      const message = formatFirestoreUiError(
+        err,
+        'Unable to delete this file from Firebase.',
+        'delete'
+      );
       setCloudFilesError(message);
       pushToast('Delete failed', message, 'error');
       return false;
@@ -1278,7 +1285,7 @@ function AppContent() {
           .catch((err) => {
             pushToast(
               'Action failed',
-              err instanceof Error ? err.message : 'Unable to move document to Recycle Bin.',
+              formatFirestoreUiError(err, 'Unable to move document to Recycle Bin.'),
               'error'
             );
           });
@@ -1311,7 +1318,7 @@ function AppContent() {
           .catch((err) => {
             pushToast(
               'Action failed',
-              err instanceof Error ? err.message : 'Unable to move document to Recycle Bin.',
+              formatFirestoreUiError(err, 'Unable to move document to Recycle Bin.'),
               'error'
             );
           });
@@ -1342,7 +1349,7 @@ function AppContent() {
           .catch((err) => {
             pushToast(
               'Action failed',
-              err instanceof Error ? err.message : 'Unable to move folder to Recycle Bin.',
+              formatFirestoreUiError(err, 'Unable to move folder to Recycle Bin.'),
               'error'
             );
           });
@@ -1370,7 +1377,7 @@ function AppContent() {
           .catch((err) => {
             pushToast(
               'Action failed',
-              err instanceof Error ? err.message : 'Unable to move note to Recycle Bin.',
+              formatFirestoreUiError(err, 'Unable to move note to Recycle Bin.'),
               'error'
             );
           });
@@ -1393,7 +1400,7 @@ function AppContent() {
       .catch((err) => {
         pushToast(
           'Restore failed',
-          err instanceof Error ? err.message : 'Unable to restore folder.',
+          formatFirestoreUiError(err, 'Unable to restore folder.'),
           'error'
         );
       });
@@ -1414,7 +1421,7 @@ function AppContent() {
       .catch((err) => {
         pushToast(
           'Restore failed',
-          err instanceof Error ? err.message : 'Unable to restore document.',
+          formatFirestoreUiError(err, 'Unable to restore document.'),
           'error'
         );
       });
@@ -1435,7 +1442,7 @@ function AppContent() {
       .catch((err) => {
         pushToast(
           'Restore failed',
-          err instanceof Error ? err.message : 'Unable to restore note.',
+          formatFirestoreUiError(err, 'Unable to restore note.'),
           'error'
         );
       });
@@ -1508,7 +1515,7 @@ function AppContent() {
           } catch (err) {
             pushToast(
               'Delete failed',
-              err instanceof Error ? err.message : 'Unable to delete item from Cloud Firestore.',
+              formatFirestoreUiError(err, 'Unable to delete item from Cloud Firestore.', 'delete'),
               'error'
             );
           }
@@ -1543,7 +1550,7 @@ function AppContent() {
           } catch (err) {
             pushToast(
               'Empty Recycle Bin failed',
-              err instanceof Error ? err.message : 'Unable to delete some items.',
+              formatFirestoreUiError(err, 'Unable to delete some items.', 'delete'),
               'error'
             );
           }
@@ -1701,7 +1708,7 @@ function AppContent() {
         movedCount += docTargets.length;
       } catch (err) {
         rejectedCount += docTargets.length;
-        firstError = err instanceof Error ? err.message : 'Unable to move documents.';
+        firstError = formatFirestoreUiError(err, 'Unable to move documents.');
       }
     }
 
@@ -1717,8 +1724,7 @@ function AppContent() {
         } else {
           rejectedCount += 1;
           if (!firstError) {
-            firstError =
-              item.reason instanceof Error ? item.reason.message : 'Unable to move cloud file.';
+            firstError = formatFirestoreUiError(item.reason, 'Unable to move cloud file.');
           }
         }
       }
@@ -1786,7 +1792,7 @@ function AppContent() {
           .catch((err) => {
             pushToast(
               'Action failed',
-              err instanceof Error ? err.message : 'Unable to move documents to Recycle Bin.',
+              formatFirestoreUiError(err, 'Unable to move documents to Recycle Bin.'),
               'error'
             );
           });
@@ -1966,10 +1972,10 @@ function AppContent() {
       } catch (err) {
         return {
           ok: false,
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Unable to save your profile to Cloud Firestore. Please try again.',
+          error: formatFirestoreUiError(
+            err,
+            'Unable to save your profile to Cloud Firestore. Please try again.'
+          ),
         };
       }
     },
@@ -2496,8 +2502,10 @@ function AppContent() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
