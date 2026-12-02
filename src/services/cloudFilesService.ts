@@ -94,6 +94,44 @@ export function subscribeToUserCloudFiles(
   );
 }
 
+async function probeStorageBucketAvailability(): Promise<void> {
+  const bucket = storage.app.options.storageBucket?.trim();
+  const projectId = storage.app.options.projectId?.trim() || 'your Firebase project';
+  if (!bucket) {
+    throw new Error(
+      `Firebase Storage bucket is not configured for ${projectId}.`
+    );
+  }
+
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(
+      `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?maxResults=1`,
+      { method: 'GET', signal: controller.signal }
+    );
+    if (res.status === 404) {
+      throw {
+        code: 'storage/bucket-not-found',
+        status: 404,
+        message: `Firebase Storage bucket "${bucket}" is not initialized yet (HTTP 404). Open Firebase Console -> Storage for project "${projectId}", click "Get started" to create the default bucket, and deploy storage.rules.`,
+      };
+    }
+  } catch (err) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: unknown }).code === 'storage/bucket-not-found'
+    ) {
+      throw new Error(mapFirebaseFileError(err, 'upload'));
+    }
+    // Non-404 network/timeout errors during the optional probe fall through to the Storage SDK upload.
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 async function executeResumableStorageUpload(params: {
   uid: string;
   storagePath: string;
@@ -111,6 +149,8 @@ async function executeResumableStorageUpload(params: {
   if (!isOwnedStoragePath(uid, storagePath)) {
     throw new Error('Refused upload: target storage path is outside your personal directory.');
   }
+
+  await probeStorageBucketAvailability();
 
   const storageRef = ref(storage, storagePath);
   const uploadTask = uploadBytesResumable(storageRef, blob, { contentType });

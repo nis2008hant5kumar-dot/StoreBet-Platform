@@ -138,7 +138,11 @@ export function mapFirebaseFileError(
   ) {
     return 'Storage permission denied. Please verify you are signed in and Firebase Storage rules allow writes to your user_uploads folder.';
   }
+  if (code === 'storage/bucket-not-found' && rawMessage) {
+    return rawMessage;
+  }
   if (
+    code === 'storage/bucket-not-found' ||
     (code === 'storage/unknown' &&
       (combinedLower.includes('404') || combinedLower.includes('not found'))) ||
     httpStatus === 404
